@@ -387,6 +387,10 @@ def test_invalid_response_framing_is_rejected(monkeypatch):
     [
         "224.0.1.1",
         "ff02::1",
+        "169.254.169.254",
+        "100.100.100.200",
+        "fd00:ec2::254",
+        "fe80::1",
         "64:ff9b::7f00:1",
         "64:ff9b:1::7f00:1",
         "2002:7f00:1::1",
