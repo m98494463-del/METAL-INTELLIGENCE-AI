@@ -6,6 +6,7 @@ import hashlib
 import re
 import uuid
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     CheckConstraint,
@@ -23,6 +24,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from metal_intelligence.db.base import Base
 from metal_intelligence.urls import normalize_source_url
+
+if TYPE_CHECKING:
+    from metal_intelligence.models.source import Source
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -92,7 +96,7 @@ class Article(Base):
         onupdate=func.now(),
     )
 
-    source: Mapped["Source"] = relationship(back_populates="articles")
+    source: Mapped[Source] = relationship(back_populates="articles")
 
     @validates("original_url")
     def validate_and_normalize_original_url(self, _key: str, value: str) -> str:

@@ -1,7 +1,7 @@
 """آزمون استخراج HTML با نمونه‌های آفلاین فارسی و انگلیسی."""
 
 import hashlib
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -102,7 +102,7 @@ def test_missing_timezone_does_not_create_publication_date():
     assert _parse_source_datetime(datetime(2025, 3, 18, 10, 15)) is None
     parsed = _parse_source_datetime("2025-03-18T10:15:00+03:30")
     assert parsed is not None
-    assert parsed.utcoffset() == datetime(2000, 1, 1, tzinfo=timezone.utc).utcoffset()
+    assert parsed.utcoffset() == datetime(2000, 1, 1, tzinfo=UTC).utcoffset()
 
 
 def test_extract_rejects_non_success_response():

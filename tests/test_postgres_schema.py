@@ -1,7 +1,7 @@
 """آزمون یکپارچگی طرح‌واره و نوشتن داده روی PostgreSQL."""
 
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
@@ -69,7 +69,7 @@ def test_sources_table_and_postgres_persistence():
                 source=source,
                 original_url=article_url,
                 title="Copper production update",
-                published_at=datetime(2025, 3, 18, 10, 15, tzinfo=timezone.utc),
+                published_at=datetime(2025, 3, 18, 10, 15, tzinfo=UTC),
                 content="The article body is stored exactly as extracted.",
                 processing_status="extracted",
                 copyright_status="review_required",

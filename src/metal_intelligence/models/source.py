@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
     JSON,
@@ -20,6 +20,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from metal_intelligence.db.base import Base
 from metal_intelligence.urls import normalize_source_url
+
+if TYPE_CHECKING:
+    from metal_intelligence.models.article import Article
 
 SOURCE_CONFIG_TYPE = JSON().with_variant(JSONB(), "postgresql")
 

@@ -2,7 +2,7 @@
 
 import hashlib
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -107,7 +107,7 @@ def test_content_hash_cannot_disagree_with_article_text(session):
 
 
 def test_article_can_store_source_timezone_without_changing_it(session):
-    published_at = datetime(2025, 3, 18, 10, 15, tzinfo=timezone.utc)
+    published_at = datetime(2025, 3, 18, 10, 15, tzinfo=UTC)
     article = Article(
         source=_source(),
         original_url="https://news.example/story/2",
