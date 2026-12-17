@@ -44,6 +44,7 @@ def test_settings_require_database_url(monkeypatch):
         ("worker_max_attempts", 0),
         ("worker_max_attempts", 21),
         ("worker_job_lease_seconds", 0),
+        ("worker_job_timeout_seconds", 0),
         ("worker_retry_base_seconds", 0),
     ],
 )
