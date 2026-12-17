@@ -24,9 +24,9 @@ SOURCES = (
         "url": "https://poollnews.ir/category/صنعت-و-تجارت/معدن/feed/",
     },
     {
-        "name": "PoolNews Mining Atom (Persian)",
+        "name": "PLOS ONE Materials Science Atom (English)",
         "kind": "atom",
-        "url": "https://poollnews.ir/?feed=atom",
+        "url": "https://journals.plos.org/plosone/feed/atom",
     },
     {
         "name": "PoolNews direct article (Persian)",
