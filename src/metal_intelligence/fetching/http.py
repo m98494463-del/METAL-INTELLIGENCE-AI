@@ -345,7 +345,11 @@ def _read_bounded_response(
         raise UnsupportedContentEncodingError("Compressed response bodies are not accepted.")
 
     content_length = headers.get("content-length")
-    declared_size = int(content_length) if content_length is not None else None
+    try:
+        declared_size = int(content_length) if content_length is not None else None
+    except ValueError as exc:
+        # از عبور ValueError پایتون برای ارقام بسیار طولانی به لایهٔ فراخوانی جلوگیری می‌کنیم.
+        raise FetchError("Invalid Content-Length header.") from exc
     if declared_size is not None and declared_size > max_bytes:
         raise ResponseTooLargeError("Response exceeds the configured size limit.")
 
