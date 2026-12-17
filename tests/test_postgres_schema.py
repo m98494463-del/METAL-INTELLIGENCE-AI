@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from metal_intelligence.fetching import FetchResponse
 from metal_intelligence.models import Article, IngestionJob, Source
 from metal_intelligence.worker import run_next_job, run_worker_cycle
+from metal_intelligence.worker.runner import _LeaseHeartbeat
 
 
 @pytest.mark.skipif(
@@ -349,6 +350,63 @@ def test_postgres_stale_worker_cannot_write_article_after_reclaim():
             session.execute(Source.__table__.delete().where(Source.url == source_url))
             session.commit()
         engine.dispose()
+
+
+
+
+@pytest.mark.skipif(
+    not os.getenv("TEST_DATABASE_URL"),
+    reason="TEST_DATABASE_URL فقط در اجرای یکپارچگی PostgreSQL تنظیم می‌شود",
+)
+def test_postgres_heartbeat_renews_lease_through_an_independent_session():
+    """heartbeat پس‌زمینه باید lease را با session جدا تمدید کند."""
+    engine = create_engine(os.environ["TEST_DATABASE_URL"], pool_pre_ping=True)
+    source_url = f"https://example.com/heartbeat/{uuid4()}.xml"
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    now = datetime.now(UTC)
+    heartbeat = None
+
+    try:
+        with Session(engine) as session:
+            source = Source(name="PostgreSQL heartbeat source", url=source_url)
+            session.add(source)
+            session.flush()
+            job = IngestionJob(
+                source_id=source.id,
+                scheduled_for=now,
+                status="running",
+                attempts=1,
+                max_attempts=3,
+                available_at=now,
+                lease_expires_at=now + timedelta(seconds=5),
+            )
+            session.add(job)
+            session.commit()
+            job_id = job.id
+
+        heartbeat = _LeaseHeartbeat(factory, job_id, 1, now, lease_seconds=3)
+        heartbeat.start()
+        assert heartbeat.renewed_event.wait(timeout=5), "background heartbeat did not renew"
+
+        with Session(engine) as session:
+            job = session.get(IngestionJob, job_id)
+            assert job is not None
+            assert job.lease_expires_at is not None
+            assert job.lease_expires_at > now + timedelta(seconds=3)
+        assert not heartbeat.lost_event.is_set()
+    finally:
+        if heartbeat is not None:
+            heartbeat.stop()
+        with Session(engine) as session:
+            source_id_query = select(Source.id).where(Source.url == source_url).scalar_subquery()
+            session.execute(
+                IngestionJob.__table__.delete().where(IngestionJob.source_id == source_id_query)
+            )
+            session.execute(Article.__table__.delete().where(Article.source_id == source_id_query))
+            session.execute(Source.__table__.delete().where(Source.url == source_url))
+            session.commit()
+        engine.dispose()
+
 
 @pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
