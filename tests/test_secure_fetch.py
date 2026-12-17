@@ -390,9 +390,11 @@ def test_invalid_response_framing_is_rejected(monkeypatch):
         "64:ff9b::7f00:1",
         "64:ff9b:1::7f00:1",
         "2002:7f00:1::1",
+        "168.63.129.16",
+        "2002:a83f:8110::1",
     ],
 )
-def test_multicast_nat64_and_private_6to4_targets_are_rejected(address):
+def test_multicast_nat64_private_6to4_and_azure_platform_targets_are_rejected(address):
     with pytest.raises(UnsafeTargetError):
         fetch_module._validated_public_addresses([ipaddress.ip_address(address)])
 
