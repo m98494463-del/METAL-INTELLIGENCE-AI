@@ -534,6 +534,7 @@ def test_watchdog_shutdowns_the_active_socket():
         {"timeout": float("nan")},
         {"timeout": float("inf")},
         {"timeout": 10**400},
+        {"timeout": fetch_module.threading.TIMEOUT_MAX * 2},
         {"timeout": True},
         {"timeout": None},
         {"timeout": "15"},
