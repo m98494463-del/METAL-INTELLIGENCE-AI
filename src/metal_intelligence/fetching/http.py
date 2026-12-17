@@ -109,6 +109,7 @@ def _getresponse_preserving_socket(connection):
         raise
     return response
 
+
 class _PinnedHTTPConnection(http.client.HTTPConnection):
     """HTTPConnection که فقط به IP از قبل اعتبارسنجی‌شده متصل می‌شود."""
 
