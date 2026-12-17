@@ -37,7 +37,8 @@ CREATE DATABASE metal_intelligence
 ~~~bash
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install -e ".[dev]"
+python -m pip install uv==0.13.17
+uv sync --locked --extra dev
 cp .env.example .env
 ~~~
 
@@ -47,11 +48,11 @@ cp .env.example .env
 
 | کار | فرمان |
 |---|---|
-| نصب وابستگی‌ها | python -m pip install -e ".[dev]" |
-| اجرای Migrationها | alembic upgrade head |
-| بررسی اختلاف مدل و دیتابیس | alembic check |
-| بررسی اتصال و کدگذاری دیتابیس | python -m metal_intelligence db-check |
-| تست‌ها | pytest -q |
+| نصب وابستگی‌های قفل‌شده | uv sync --locked --extra dev |
+| اجرای Migrationها | uv run --locked alembic upgrade head |
+| بررسی اختلاف مدل و دیتابیس | uv run --locked alembic check |
+| بررسی اتصال و کدگذاری دیتابیس | uv run --locked python -m metal_intelligence db-check |
+| تست‌ها | uv run --locked pytest -q |
 | اجرای Worker | هنوز پیاده‌سازی نشده است |
 
 ## دریافت امن وب
