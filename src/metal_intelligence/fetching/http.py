@@ -204,9 +204,7 @@ def _is_unsafe_public_address(
         if embedded_ipv4 is not None and (
             not embedded_ipv4.is_global
             or embedded_ipv4.is_multicast
-            or any(
-                embedded_ipv4 in network for network in _BLOCKED_SPECIAL_IPV4_NETWORKS
-            )
+            or any(embedded_ipv4 in network for network in _BLOCKED_SPECIAL_IPV4_NETWORKS)
         ):
             return True
 
