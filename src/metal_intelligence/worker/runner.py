@@ -178,7 +178,7 @@ def _is_html_response(response: FetchResponse) -> bool:
     # Strip common BOM/whitespace and NUL padding from UTF-16/32 XML for sniffing.
     prefix = response.body[:4096].replace(b"\x00", b"").lstrip(b"\xef\xbb\xbf \t\r\n")
     feed_root = re.search(
-        rb"<\s*(?:rss\b|feed\b|rdf:rdf\b)",
+        rb"<\s*(?:rss\b|feed\b|rdf:rdf\b|[a-z0-9._-]+:feed\b)",
         prefix,
         re.IGNORECASE,
     )
