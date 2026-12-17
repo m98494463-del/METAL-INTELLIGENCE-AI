@@ -59,6 +59,7 @@ def main() -> int:
                 poll_interval_minutes=settings.worker_poll_interval_minutes,
                 max_attempts=settings.worker_max_attempts,
                 lease_seconds=settings.worker_job_lease_seconds,
+                job_timeout_seconds=settings.worker_job_timeout_seconds,
                 retry_base_seconds=settings.worker_retry_base_seconds,
                 retry_max_seconds=settings.worker_retry_max_seconds,
             )
