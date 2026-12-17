@@ -38,6 +38,13 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+      - name: ساخت موقت Lockfile برای ثبت نسخه‌های حل‌شده
+        run: |
+          python -m pip install uv
+          uv lock
+          echo "----- BEGIN UV LOCK -----"
+          cat uv.lock
+          echo "----- END UV LOCK -----"
       - name: نصب وابستگی‌ها
         run: |
           python -m pip install --upgrade pip
