@@ -581,7 +581,19 @@ def test_stale_worker_stops_before_fetching_the_next_feed_article():
     now = datetime(2025, 3, 20, 10, 7, tzinfo=UTC)
     try:
         with factory() as session:
-            session.add(Source(name="Stop after reclaim", url=FEED_URL))
+            source = Source(name="Stop after reclaim", url=FEED_URL)
+            session.add(source)
+            session.flush()
+            session.add(
+                IngestionJob(
+                    source_id=source.id,
+                    scheduled_for=now,
+                    status="pending",
+                    attempts=0,
+                    max_attempts=3,
+                    available_at=now,
+                )
+            )
             session.commit()
 
         fetched = []
@@ -621,11 +633,11 @@ def test_worker_job_timeout_stops_before_article_persistence(monkeypatch):
     now = datetime(2025, 3, 20, 10, 7, tzinfo=UTC)
     clock = {"value": 100.0}
 
-    def monotonic():
+    def fake_monotonic():
         return clock["value"]
 
     class FakeClock:
-        monotonic = staticmethod(monotonic)
+        monotonic = staticmethod(fake_monotonic)
 
     monkeypatch.setattr(worker_runner, "time", FakeClock())
     try:
