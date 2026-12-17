@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import re
-from html.parser import HTMLParser
 from dataclasses import dataclass
 from datetime import datetime
 from email.utils import parsedate_to_datetime
+from html.parser import HTMLParser
 
 from metal_intelligence.fetching import FetchResponse
 from metal_intelligence.urls import normalize_source_url
