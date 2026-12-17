@@ -361,8 +361,6 @@ def test_postgres_stale_worker_cannot_write_article_after_reclaim(_repeat: int):
         engine.dispose()
 
 
-
-
 @pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
     reason="TEST_DATABASE_URL فقط در اجرای یکپارچگی PostgreSQL تنظیم می‌شود",
@@ -472,6 +470,7 @@ def test_postgres_stale_worker_cannot_overwrite_an_existing_article():
             session.execute(Source.__table__.delete().where(Source.url == source_url))
             session.commit()
         engine.dispose()
+
 
 @pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
