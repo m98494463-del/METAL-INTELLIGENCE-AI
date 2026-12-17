@@ -204,9 +204,8 @@ def test_job_reaches_failed_state_after_final_attempt():
             session.commit()
 
         def broken_fetch(requested_url: str) -> FetchResponse:
-            if requested_url == url:
-                return _html_response(url, "english_article.html")
-            raise RuntimeError("network secret should never be persisted")
+            assert requested_url == url
+            return _response(url, b"<html><body></body></html>", "text/html")
 
         result = run_worker_cycle(
             factory,

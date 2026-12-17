@@ -175,23 +175,21 @@ def _is_html_response(response: FetchResponse) -> bool:
         ),
         "",
     )
-    prefix = response.body[:4096].replace(b"\\x00", b"").lstrip()
-    if prefix.startswith(b"<?xml"):
-        declaration_end = prefix.find(b"?>")
-        if declaration_end >= 0:
-            prefix = prefix[declaration_end + 2 :].lstrip()
-    while prefix.startswith(b"<!--"):
-        comment_end = prefix.find(b"-->")
-        if comment_end < 0:
-            break
-        prefix = prefix[comment_end + 3 :].lstrip()
-
-    feed_root = re.match(
-        rb"<\\s*(?:rss\\b|feed\\b|rdf:rdf\\b|[a-z0-9._-]+:feed\\b)",
+    # Strip common BOM/whitespace and NUL padding from UTF-16/32 XML for sniffing.
+    prefix = response.body[:4096].replace(b"\x00", b"").lstrip(b"\xef\xbb\xbf \t\r\n")
+    feed_root = re.search(
+        rb"<\s*(?:rss\b|feed\b|rdf:rdf\b)",
         prefix,
         re.IGNORECASE,
     )
-    if feed_root or media_type in {
+    html_root = re.search(
+        rb"<!doctype\s+html\b|<\s*html\b",
+        prefix,
+        re.IGNORECASE,
+    )
+    if feed_root and (html_root is None or feed_root.start() < html_root.start()):
+        return False
+    if media_type in {
         "application/rss+xml",
         "application/atom+xml",
         "application/feed+xml",
@@ -278,14 +276,17 @@ def _extract_article(
     source_id: UUID,
     entry: FeedEntry,
     fetcher: Fetcher,
+    *,
+    preloaded_response: FetchResponse | None = None,
 ) -> bool:
     article_id, should_extract = _get_or_create_article(session_factory, source_id, entry)
     if not should_extract:
         return False
 
     try:
-        # Every article URL and redirect is fetched through the SSRF-safe fetcher.
-        response = fetcher(entry.url)
+        # Direct HTML source bytes were already fetched and validated by the caller.
+        # Feed entry URLs are always fetched separately through the SSRF-safe fetcher.
+        response = preloaded_response or fetcher(entry.url)
         extracted = extract_html(response)
     except Exception:
         _mark_article_failed(session_factory, article_id)
@@ -318,7 +319,8 @@ def _process_source(
         source_url = source.url
 
     response = fetcher(source_url)
-    if _is_html_response(response):
+    preloaded_response = response if _is_html_response(response) else None
+    if preloaded_response is not None:
         entries = (
             FeedEntry(
                 url=source_url,
@@ -334,7 +336,13 @@ def _process_source(
     failures = 0
     for entry in entries:
         try:
-            if _extract_article(session_factory, source_id, entry, fetcher):
+            if _extract_article(
+                session_factory,
+                source_id,
+                entry,
+                fetcher,
+                preloaded_response=preloaded_response,
+            ):
                 extracted_count += 1
         except Exception:
             # Continue other entries; failed entries remain retryable and are not lost.

@@ -152,7 +152,7 @@ def parse_feed(
     if not isinstance(raw_entries, list):
         raise FeedParseError("Feed entries have an invalid structure")
     if len(raw_entries) > max_entries:
-        raise FeedParseError("Feed contains more entries than the configured limit")
+        raise FeedParseError("Feed exceeds the configured entry limit")
 
     raw_feed = getattr(parsed, "feed", {})
     title = _plain_title(raw_feed.get("title")) if hasattr(raw_feed, "get") else None
