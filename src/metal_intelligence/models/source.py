@@ -16,7 +16,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column, validates
+from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from metal_intelligence.db.base import Base
 from metal_intelligence.urls import normalize_source_url
@@ -48,6 +48,10 @@ class Source(Base):
         nullable=False,
         default=True,
         server_default=text("true"),
+    )
+    articles: Mapped[list["Article"]] = relationship(
+        back_populates="source",
+        passive_deletes=True,
     )
     config: Mapped[dict[str, Any]] = mapped_column(
         SOURCE_CONFIG_TYPE,
