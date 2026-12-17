@@ -143,6 +143,7 @@ def test_worker_command_returns_failure_for_exhausted_jobs(monkeypatch, capsys):
             worker_poll_interval_minutes=15,
             worker_max_attempts=3,
             worker_job_lease_seconds=1800,
+            worker_job_timeout_seconds=300,
             worker_retry_base_seconds=30,
             worker_retry_max_seconds=3600,
         ),
