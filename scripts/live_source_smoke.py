@@ -19,17 +19,14 @@ MAX_FEED_ARTICLE_ATTEMPTS = 2
 
 SOURCES = (
     {
-        "name": "MINING.COM RSS (English)",
+        "name": "PoolNews Mining RSS (Persian)",
         "kind": "rss",
-        "url": "https://www.mining.com/feed/",
+        "url": "https://poollnews.ir/category/صنعت-و-تجارت/معدن/feed/",
     },
     {
-        "name": "GlobeNewswire Basic Materials Atom (English)",
+        "name": "Financial Post Atom (English)",
         "kind": "atom",
-        "url": (
-            "https://www.globenewswire.com/AtomFeed/industry/1000-Basic%20Materials/"
-            "feedTitle/GlobeNewswire%20-%20Industry%20News%20on%20Basic%20Materials"
-        ),
+        "url": "https://financialpost.com/feed/atom",
     },
     {
         "name": "PoolNews direct article (Persian)",
@@ -41,12 +38,6 @@ SOURCES = (
 
 def _elapsed_ms(started: float) -> int:
     return round((time.perf_counter() - started) * 1000)
-
-
-def _fetch(url: str) -> tuple[FetchResponse, int]:
-    started = time.perf_counter()
-    response = fetch_url(url, timeout=FETCH_TIMEOUT_SECONDS)
-    return response, _elapsed_ms(started)
 
 
 def _extract_sample(url: str) -> tuple[dict[str, Any], str | None]:
@@ -101,7 +92,7 @@ def run_source(source: dict[str, str]) -> dict[str, Any]:
 
         if source["kind"] == "html":
             sample, error_type = _extract_response(response)
-            sample["sample_fetch_ms"] = source_fetch_ms
+            sample["sample_fetch_ms"] = report["source_fetch_ms"]
             report["sample_article"] = sample
             report["sample_articles_attempted"] = 1
             if error_type is not None:
@@ -188,7 +179,9 @@ def run_smoke(output_path: Path | None) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Live, read-only smoke tests for public mining sources.")
+    parser = argparse.ArgumentParser(
+        description="Live, read-only smoke tests for public mining sources."
+    )
     parser.add_argument(
         "--output",
         type=Path,
