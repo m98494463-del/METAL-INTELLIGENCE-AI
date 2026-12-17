@@ -362,9 +362,7 @@ def test_postgres_skip_locked_claims_an_unlocked_job_without_waiting():
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     fetch_started = Event()
     now = datetime.now(UTC)
-    html = (
-        Path(__file__).parent / "fixtures" / "html" / "english_article.html"
-    ).read_bytes()
+    html = (Path(__file__).parent / "fixtures" / "html" / "english_article.html").read_bytes()
     first_source_id = None
     second_source_id = None
     first_job_id = None
@@ -471,9 +469,7 @@ def test_postgres_skip_locked_claims_an_unlocked_job_without_waiting():
             session.execute(
                 IngestionJob.__table__.delete().where(IngestionJob.source_id.in_(source_ids))
             )
-            session.execute(
-                Article.__table__.delete().where(Article.source_id.in_(source_ids))
-            )
+            session.execute(Article.__table__.delete().where(Article.source_id.in_(source_ids)))
             session.execute(
                 Source.__table__.delete().where(Source.url.in_([first_url, second_url]))
             )
