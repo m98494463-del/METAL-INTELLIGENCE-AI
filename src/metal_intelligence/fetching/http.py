@@ -101,6 +101,9 @@ def _getresponse_preserving_socket(connection):
     response = connection.response_class(connection.sock, method="GET")
     try:
         response.begin()
+    except ValueError as exc:
+        response.close()
+        raise FetchError("Malformed HTTP response status line or framing.") from exc
     except Exception:
         response.close()
         raise
