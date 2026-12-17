@@ -176,11 +176,13 @@ def test_dns_timeout_is_bounded(monkeypatch):
 def test_redirect_to_private_destination_is_rejected(monkeypatch):
     first_connection = FakeConnection(FakeResponse(302, {"Location": "http://127.0.0.1/private"}))
     created = []
-    monkeypatch.setattr(
-        fetch_module,
-        "_resolve_public_addresses",
-        lambda host, port, timeout=5.0: [public_ip()],
+    resolver = FakeResolver(
+        {
+            "A": FakeAnswer([FakeRecord("93.184.216.34")]),
+            "AAAA": FakeAnswer(),
+        }
     )
+    monkeypatch.setattr(fetch_module.dns.resolver, "Resolver", lambda: resolver)
     monkeypatch.setattr(
         fetch_module,
         "_build_pinned_connection",
@@ -198,18 +200,25 @@ def test_redirect_to_domain_with_private_dns_is_rejected(monkeypatch):
         FakeResponse(302, {"Location": "http://internal.example/article"})
     )
     created = []
+
+    class PerHostResolver:
+        def resolve(self, host, record_type, lifetime, search, raise_on_no_answer):
+            if record_type == "AAAA":
+                return FakeAnswer()
+            if host == "news.example":
+                return FakeAnswer([FakeRecord("93.184.216.34")])
+            return FakeAnswer([FakeRecord("192.168.1.10")])
+
+    monkeypatch.setattr(
+        fetch_module.dns.resolver,
+        "Resolver",
+        PerHostResolver,
+    )
     monkeypatch.setattr(
         fetch_module,
         "_build_pinned_connection",
         lambda *args: created.append(args) or first_connection,
     )
-
-    def resolve(host, port, timeout=5.0):
-        if host == "news.example":
-            return [public_ip()]
-        return [ipaddress.ip_address("192.168.1.10")]
-
-    monkeypatch.setattr(fetch_module, "_resolve_public_addresses", resolve)
 
     with pytest.raises(UnsafeTargetError):
         fetch_url("https://news.example/article")
