@@ -1,7 +1,7 @@
 """آزمون استخراج HTML با نمونه‌های آفلاین فارسی و انگلیسی."""
 
 import hashlib
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
