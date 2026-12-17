@@ -268,7 +268,27 @@ class _LeaseHeartbeat:
         self._thread.start()
 
     def check(self) -> None:
+        """مالکیت را در مرز هر مرحله دوباره می‌سنجد تا لغو به heartbeat بعدی موکول نشود."""
         if self.lost_event.is_set():
+            raise _LeaseLostError("Job lease is no longer owned by this attempt")
+
+        current = self.current_time()
+        try:
+            with self._session_factory() as session:
+                owner_id = session.scalar(
+                    select(IngestionJob.id).where(
+                        IngestionJob.id == self._job_id,
+                        IngestionJob.status == "running",
+                        IngestionJob.attempts == self._attempt,
+                        IngestionJob.lease_expires_at > current,
+                    )
+                )
+        except Exception as exc:
+            self.lost_event.set()
+            raise _LeaseLostError("Job lease ownership could not be verified") from exc
+
+        if owner_id is None:
+            self.lost_event.set()
             raise _LeaseLostError("Job lease is no longer owned by this attempt")
 
     def stop(self) -> None:
