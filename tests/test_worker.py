@@ -429,8 +429,9 @@ def test_stale_worker_success_cannot_finalize_a_reclaimed_job():
                 lease_expires_at = lease_expires_at.replace(tzinfo=UTC)
             assert lease_expires_at == now + timedelta(minutes=10)
             assert job.last_error_type is None
-            assert article is not None
-            assert article.processing_status == "extracted"
+            # Article persistence and Job finalization are one transaction.
+            # A stale attempt must therefore leave no Article side effect behind.
+            assert article is None
     finally:
         engine.dispose()
 
