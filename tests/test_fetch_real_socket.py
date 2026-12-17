@@ -77,6 +77,23 @@ def test_server_that_closes_the_connection(serve, reply):
     assert fetch_url(serve([reply])).body == b"hello"
 
 
+def test_duplicate_content_length_headers_are_rejected_on_real_socket(serve):
+    reply = (
+        OK
+        + b"Content-Length: 5\\r\\n"
+        + b"Content-Length: 5\\r\\n"
+        + b"Connection: close\\r\\n\\r\\nhello"
+    )
+    with pytest.raises(FetchError, match="Duplicate content-length"):
+        fetch_url(serve([reply]))
+
+
+def test_malformed_content_length_is_rejected_on_real_socket(serve):
+    reply = OK + b"Content-Length: 5, 5\\r\\nConnection: close\\r\\n\\r\\nhello"
+    with pytest.raises(FetchError, match="Malformed|Content-Length"):
+        fetch_url(serve([reply]))
+
+
 def test_truncated_body_is_rejected(serve):
     with pytest.raises(FetchError, match="truncated"):
         fetch_url(serve([OK + b"Content-Length: 100\r\n\r\nhello"]))
