@@ -9,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from metal_intelligence.fetching import FetchResponse
 from metal_intelligence.models import Article, IngestionJob, Source
 from metal_intelligence.worker import run_next_job, run_worker_cycle
+from metal_intelligence.worker import runner as worker_runner
 from metal_intelligence.worker.runner import _LeaseHeartbeat
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
@@ -521,3 +522,146 @@ def test_heartbeat_renews_only_the_current_fenced_attempt():
             assert lease_expires_at == now + timedelta(minutes=5)
     finally:
         engine.dispose()
+
+
+def test_stale_worker_success_does_not_overwrite_an_existing_article():
+    engine, factory = _session_factory()
+    url = "https://news.example/direct/stale-existing"
+    now = datetime(2025, 3, 20, 10, 7, tzinfo=UTC)
+    original_title = "Existing article title"
+    original_content = "Existing article body must remain unchanged."
+    try:
+        _seed_pending_job(factory, url, now)
+        with factory() as session:
+            source = session.scalar(select(Source).where(Source.url == url))
+            assert source is not None
+            article = Article(
+                source_id=source.id,
+                original_url=url,
+                title=original_title,
+                content=original_content,
+                processing_status="pending",
+            )
+            session.add(article)
+            session.commit()
+            article_id = article.id
+            original_hash = article.content_hash
+
+        def fetch_after_reclaim(requested_url: str) -> FetchResponse:
+            assert requested_url == url
+            _simulate_job_reclaim(factory, now)
+            return _html_response(url, "english_article.html")
+
+        result = run_next_job(
+            factory,
+            fetcher=fetch_after_reclaim,
+            now=now,
+            lease_seconds=60,
+        )
+        assert result.status == "lease_lost"
+        with factory() as session:
+            article = session.get(Article, article_id)
+            job = session.scalar(select(IngestionJob))
+            assert article is not None
+            assert article.title == original_title
+            assert article.content == original_content
+            assert article.content_hash == original_hash
+            assert article.processing_status == "pending"
+            assert job is not None
+            assert job.status == "running"
+            assert job.attempts == 2
+    finally:
+        engine.dispose()
+
+
+def test_stale_worker_stops_before_fetching_the_next_feed_article():
+    engine, factory = _session_factory()
+    now = datetime(2025, 3, 20, 10, 7, tzinfo=UTC)
+    try:
+        with factory() as session:
+            session.add(Source(name="Stop after reclaim", url=FEED_URL))
+            session.commit()
+
+        fetched = []
+
+        def reclaim_on_first_article(url: str) -> FetchResponse:
+            fetched.append(url)
+            if url == FEED_URL:
+                return _rss_response()
+            if url == COPPER_URL:
+                _simulate_job_reclaim(factory, now)
+                return _html_response(url, "persian_article.html")
+            if url == ALUMINIUM_URL:
+                pytest.fail("stale worker must stop before fetching the second feed article")
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        result = run_next_job(
+            factory,
+            fetcher=reclaim_on_first_article,
+            now=now,
+            lease_seconds=60,
+        )
+        assert result.status == "lease_lost"
+        assert fetched == [FEED_URL, COPPER_URL]
+        with factory() as session:
+            assert session.scalar(select(Article)) is None
+            job = session.scalar(select(IngestionJob))
+            assert job is not None
+            assert job.status == "running"
+            assert job.attempts == 2
+    finally:
+        engine.dispose()
+
+
+def test_worker_job_timeout_stops_before_article_persistence(monkeypatch):
+    engine, factory = _session_factory()
+    url = "https://news.example/direct/job-timeout"
+    now = datetime(2025, 3, 20, 10, 7, tzinfo=UTC)
+    clock = {"value": 100.0}
+
+    def monotonic():
+        return clock["value"]
+
+    monkeypatch.setattr(worker_runner.time, "monotonic", monotonic)
+    try:
+        with factory() as session:
+            session.add(Source(name="Job timeout", url=url))
+            session.commit()
+
+        def slow_fetch(requested_url: str) -> FetchResponse:
+            assert requested_url == url
+            clock["value"] = 102.0
+            return _html_response(url, "english_article.html")
+
+        result = run_next_job(
+            factory,
+            fetcher=slow_fetch,
+            now=now,
+            job_timeout_seconds=1,
+        )
+        assert result.status == "retry"
+        with factory() as session:
+            job = session.scalar(select(IngestionJob))
+            assert job is not None
+            assert job.status == "pending"
+            assert job.last_error_type == "_JobTimeoutError"
+            assert session.scalar(select(Article)) is None
+    finally:
+        engine.dispose()
+
+
+def test_heartbeat_database_failure_marks_lease_as_lost():
+    def unavailable_session_factory():
+        raise RuntimeError("database temporarily unavailable")
+
+    heartbeat = _LeaseHeartbeat(
+        unavailable_session_factory,
+        uuid4(),
+        attempt=1,
+        started_at=datetime(2025, 3, 20, 10, 7, tzinfo=UTC),
+        lease_seconds=30,
+    )
+    with pytest.raises(worker_runner._LeaseLostError):
+        heartbeat.check()
+    assert heartbeat.lost_event.is_set()
+    assert heartbeat.renew_once() is False
