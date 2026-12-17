@@ -352,8 +352,6 @@ def test_postgres_stale_worker_cannot_write_article_after_reclaim():
         engine.dispose()
 
 
-
-
 @pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
     reason="TEST_DATABASE_URL فقط در اجرای یکپارچگی PostgreSQL تنظیم می‌شود",
