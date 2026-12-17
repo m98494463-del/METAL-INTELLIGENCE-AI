@@ -22,7 +22,6 @@ import dns.resolver
 
 from metal_intelligence.urls import normalize_source_url
 
-
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _READ_CHUNK_SIZE = 64 * 1024
@@ -170,9 +169,7 @@ def _resolve_public_addresses(host: str, port: int, timeout: float = 5.0):
                     try:
                         resolved_address = ipaddress.ip_address(record.address)
                     except ValueError as exc:
-                        raise UnsafeTargetError(
-                            "Resolver returned an invalid IP address."
-                        ) from exc
+                        raise UnsafeTargetError("Resolver returned an invalid IP address.") from exc
                     if isinstance(resolved_address, ipaddress.IPv6Address):
                         if resolved_address.ipv4_mapped is not None:
                             resolved_address = resolved_address.ipv4_mapped
