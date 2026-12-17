@@ -352,6 +352,14 @@ def test_invalid_content_length_is_rejected(monkeypatch, value):
         fetch_url("https://news.example/article")
 
 
+def test_content_length_with_excessive_digit_count_is_rejected(monkeypatch):
+    connection = FakeConnection(FakeResponse(200, {"Content-Length": "9" * 5000}, b""))
+    patch_public_destination(monkeypatch, connection)
+
+    with pytest.raises(FetchError, match="Invalid Content-Length"):
+        fetch_url("https://news.example/article")
+
+
 def test_content_length_larger_than_received_body_is_rejected(monkeypatch):
     connection = FakeConnection(FakeResponse(200, {"Content-Length": "10"}, b"short"))
     patch_public_destination(monkeypatch, connection)
