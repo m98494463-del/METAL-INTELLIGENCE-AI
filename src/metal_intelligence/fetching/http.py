@@ -13,8 +13,8 @@ import ipaddress
 import socket
 import ssl
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Mapping
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import dns.exception
@@ -149,7 +149,7 @@ def _resolve_public_addresses(host: str, port: int, timeout: float = 5.0):
         for record_type in ("A", "AAAA"):
             remaining = dns_deadline - time.monotonic()
             if remaining <= 0:
-                raise FetchTimeoutError("DNS resolution deadline exceeded.")
+                raise FetchTimeoutError("DNS resolution deadline exceeded.") from None
             try:
                 answer = resolver.resolve(
                     host,
@@ -264,7 +264,10 @@ def _request_one_ip(
     headers = {
         "Host": parsed_url.netloc,
         "User-Agent": user_agent,
-        "Accept": "text/html,application/xhtml+xml,application/xml,text/xml,application/rss+xml,application/atom+xml,*/*;q=0.1",
+        "Accept": (
+            "text/html,application/xhtml+xml,application/xml,text/xml,"
+            "application/rss+xml,application/atom+xml,*/*;q=0.1"
+        ),
         "Accept-Encoding": "identity",
         "Connection": "close",
     }

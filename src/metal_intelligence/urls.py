@@ -4,7 +4,6 @@ import ipaddress
 import re
 from urllib.parse import quote, urlsplit, urlunsplit
 
-
 _INVALID_PERCENT_ESCAPE = re.compile(r"%(?![0-9a-fA-F]{2})")
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 
@@ -21,6 +20,8 @@ def normalize_source_url(value: str) -> str:
     candidate = value.strip()
     if not candidate:
         raise ValueError("Source URL cannot be empty.")
+    if len(candidate) > 2048:
+        raise ValueError("Source URL exceeds 2048 characters.")
     if any(ord(char) <= 0x20 or ord(char) == 0x7F for char in candidate):
         raise ValueError("Source URL contains whitespace or control characters.")
     if "\\" in candidate:
@@ -62,13 +63,13 @@ def normalize_source_url(value: str) -> str:
             raise ValueError("Source URL hostname is not valid IDNA.") from exc
 
         if len(ascii_host) > 253:
-            raise ValueError("Source URL hostname is too long.")
+            raise ValueError("Source URL hostname is too long.") from None
         labels = ascii_host.split(".")
         if any(
             not label or len(label) > 63 or not _DNS_LABEL.fullmatch(label)
             for label in labels
         ):
-            raise ValueError("Source URL hostname contains an invalid DNS label.")
+            raise ValueError("Source URL hostname contains an invalid DNS label.") from None
         netloc_host = ascii_host
     else:
         if isinstance(ip_address, ipaddress.IPv6Address):
