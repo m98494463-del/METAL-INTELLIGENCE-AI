@@ -125,9 +125,7 @@ def test_worker_command_runs_one_cycle_and_disposes_engine(monkeypatch, capsys):
 
     captured = capsys.readouterr()
     assert result == 0
-    assert captured.out == (
-        "Worker cycle: enqueued=3 succeeded=2 retried=1 failed=0\n"
-    )
+    assert captured.out == ("Worker cycle: enqueued=3 succeeded=2 retried=1 failed=0\n")
     assert captured.err == ""
     assert engine.disposed is True
 
@@ -162,8 +160,6 @@ def test_worker_command_returns_failure_for_exhausted_jobs(monkeypatch, capsys):
 
     captured = capsys.readouterr()
     assert result == 1
-    assert captured.out == (
-        "Worker cycle: enqueued=1 succeeded=0 retried=0 failed=1\n"
-    )
+    assert captured.out == ("Worker cycle: enqueued=1 succeeded=0 retried=0 failed=1\n")
     assert captured.err == ""
     assert engine.disposed is True

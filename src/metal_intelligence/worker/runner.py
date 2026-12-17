@@ -255,9 +255,7 @@ def _get_or_create_article(
             updated_at = article.updated_at
             if updated_at.tzinfo is None:
                 updated_at = updated_at.replace(tzinfo=UTC)
-            if updated_at > datetime.now(UTC) - timedelta(
-                seconds=ARTICLE_PROCESSING_LEASE_SECONDS
-            ):
+            if updated_at > datetime.now(UTC) - timedelta(seconds=ARTICLE_PROCESSING_LEASE_SECONDS):
                 if changed:
                     session.commit()
                 return article.id, False

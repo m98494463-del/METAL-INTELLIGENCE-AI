@@ -290,7 +290,6 @@ def test_run_next_job_recovers_expired_worker_lease():
         engine.dispose()
 
 
-
 def test_mislabeled_feed_uses_final_feed_url_for_relative_article_links():
     engine, factory = _session_factory()
     redirected_feed_url = "https://cdn.example/feeds/metals.xml"
@@ -362,9 +361,7 @@ def test_redirected_direct_article_retains_configured_original_url():
         )
         assert result.succeeded == 1
         with factory() as session:
-            article = session.scalar(
-                select(Article).where(Article.original_url == source_url)
-            )
+            article = session.scalar(select(Article).where(Article.original_url == source_url))
             assert article is not None
             assert article.processing_status == "extracted"
             assert article.original_url != final_url

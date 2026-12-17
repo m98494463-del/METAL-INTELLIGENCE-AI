@@ -94,8 +94,10 @@ def _entry_link(entry: object) -> str | None:
             href = link.get("href")
             rel = str(link.get("rel", "alternate")).lower()
             media_type = str(link.get("type", "")).lower()
-            if isinstance(href, str) and rel == "alternate" and (
-                not media_type or "html" in media_type or "xhtml" in media_type
+            if (
+                isinstance(href, str)
+                and rel == "alternate"
+                and (not media_type or "html" in media_type or "xhtml" in media_type)
             ):
                 return href
 

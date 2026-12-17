@@ -93,7 +93,7 @@ def test_real_parser_reads_the_supplied_payload_without_opening_sockets(monkeypa
         (b"", "empty"),
         (b"<html><body>not a feed</body></html>", "not a supported"),
         (b'<!DOCTYPE rss [<!ENTITY x "boom">]><rss version="2.0"/>', "DOCTYPE"),
-        (b"<rss version=\"2.0\"><channel><item><title>unclosed</channel></rss>", "malformed"),
+        (b'<rss version="2.0"><channel><item><title>unclosed</channel></rss>', "malformed"),
         (b"\xff\xfe<\x00!\x00D\x00O\x00C\x00T\x00Y\x00P\x00E\x00", "DOCTYPE"),
     ],
 )
@@ -112,7 +112,7 @@ def test_feed_byte_and_entry_limits_are_enforced():
 
 def test_rejects_invalid_feed_url():
     with pytest.raises(FeedParseError, match="HTTP"):
-        parse_feed(b"<rss version=\"2.0\"><channel/></rss>", "file:///etc/passwd")
+        parse_feed(b'<rss version="2.0"><channel/></rss>', "file:///etc/passwd")
 
 
 def test_rejects_string_input_so_callers_cannot_pass_a_network_url():
