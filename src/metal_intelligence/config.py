@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     worker_poll_interval_minutes: int = Field(default=15, ge=1, le=1440)
     worker_max_attempts: int = Field(default=3, ge=1, le=20)
     worker_job_lease_seconds: int = Field(default=1800, ge=1, le=86400)
+    worker_job_timeout_seconds: int = Field(default=300, ge=1, le=86400)
     worker_retry_base_seconds: int = Field(default=30, ge=1, le=3600)
     worker_retry_max_seconds: int = Field(default=3600, ge=1, le=86400)
 
