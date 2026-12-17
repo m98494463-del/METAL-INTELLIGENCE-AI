@@ -182,6 +182,39 @@ def test_dns_answer_with_any_private_ip_is_rejected(monkeypatch):
     assert [call[1] for call in resolver.calls] == ["A", "AAAA"]
 
 
+def test_dns_rebinding_after_validation_cannot_change_pinned_connection(monkeypatch):
+    class RebindingResolver:
+        def __init__(self):
+            self.a_queries = 0
+
+        def resolve(self, host, record_type, lifetime, search, raise_on_no_answer):
+            if record_type == "AAAA":
+                return FakeAnswer()
+            self.a_queries += 1
+            if self.a_queries == 1:
+                return FakeAnswer([FakeRecord("93.184.216.34")])
+            # A second DNS lookup would now resolve to a private address.
+            return FakeAnswer([FakeRecord("10.0.0.9")])
+
+    resolver = RebindingResolver()
+    connection = FakeConnection(FakeResponse(200, {"Content-Type": "text/html"}, b"safe"))
+    pinned = []
+    monkeypatch.setattr(fetch_module.dns.resolver, "Resolver", lambda: resolver)
+
+    def build_connection(parsed, address, timeout):
+        pinned.append(address.compressed)
+        return connection
+
+    monkeypatch.setattr(fetch_module, "_build_pinned_connection", build_connection)
+
+    result = fetch_url("https://news.example/article")
+
+    assert result.body == b"safe"
+    assert resolver.a_queries == 1
+    assert pinned == ["93.184.216.34"]
+    assert connection.closed is True
+
+
 def test_empty_dns_answer_is_rejected(monkeypatch):
     resolver = FakeResolver({"A": FakeAnswer(), "AAAA": FakeAnswer()})
     monkeypatch.setattr(fetch_module.dns.resolver, "Resolver", lambda: resolver)
