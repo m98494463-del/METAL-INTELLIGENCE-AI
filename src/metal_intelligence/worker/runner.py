@@ -554,7 +554,9 @@ def run_next_job(
     if not finalized:
         return JobRunResult(status="lease_lost", job_id=job_id, source_id=source_id)
 
-    result_status = "failed" if status == "failed" else "retry" if status == "pending" else "succeeded"
+    result_status = (
+        "failed" if status == "failed" else "retry" if status == "pending" else "succeeded"
+    )
     extracted_count = sum(outcome.extracted is not None for outcome in outcomes)
     return JobRunResult(
         status=result_status,
