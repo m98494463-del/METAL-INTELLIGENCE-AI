@@ -65,10 +65,7 @@ def normalize_source_url(value: str) -> str:
         if len(ascii_host) > 253:
             raise ValueError("Source URL hostname is too long.") from None
         labels = ascii_host.split(".")
-        if any(
-            not label or len(label) > 63 or not _DNS_LABEL.fullmatch(label)
-            for label in labels
-        ):
+        if any(not label or len(label) > 63 or not _DNS_LABEL.fullmatch(label) for label in labels):
             raise ValueError("Source URL hostname contains an invalid DNS label.") from None
         netloc_host = ascii_host
     else:
