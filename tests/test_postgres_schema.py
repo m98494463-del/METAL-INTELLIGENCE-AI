@@ -361,6 +361,118 @@ def test_postgres_stale_worker_cannot_write_article_after_reclaim(_repeat: int):
         engine.dispose()
 
 
+
+
+@pytest.mark.skipif(
+    not os.getenv("TEST_DATABASE_URL"),
+    reason="TEST_DATABASE_URL فقط در اجرای یکپارچگی PostgreSQL تنظیم می‌شود",
+)
+def test_postgres_stale_worker_cannot_overwrite_an_existing_article():
+    """Article موجود نیز پس از reclaim شدن Job باید بدون تغییر بماند."""
+    engine = create_engine(os.environ["TEST_DATABASE_URL"], pool_pre_ping=True)
+    source_url = f"https://example.com/fenced-existing/{uuid4()}.html"
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    fetch_started = Event()
+    release_fetch = Event()
+    now = datetime.now(UTC)
+    original_title = "Existing PostgreSQL article"
+    original_content = "Existing content must not be overwritten by stale work."
+
+    try:
+        with Session(engine) as session:
+            source = Source(name="PostgreSQL existing article source", url=source_url)
+            session.add(source)
+            session.flush()
+            source_id = source.id
+            article = Article(
+                source_id=source_id,
+                original_url=source_url,
+                title=original_title,
+                content=original_content,
+                processing_status="pending",
+            )
+            job = IngestionJob(
+                source_id=source_id,
+                scheduled_for=now,
+                status="pending",
+                attempts=0,
+                max_attempts=3,
+                available_at=now,
+            )
+            session.add_all([article, job])
+            session.commit()
+            article_id = article.id
+            job_id = job.id
+            original_hash = article.content_hash
+
+        html = (Path(__file__).parent / "fixtures" / "html" / "english_article.html").read_bytes()
+
+        def blocking_fetch(url: str) -> FetchResponse:
+            assert url == source_url
+            fetch_started.set()
+            if not release_fetch.wait(timeout=10):
+                raise TimeoutError("test did not release the blocked fetch")
+            return FetchResponse(
+                requested_url=url,
+                final_url=url,
+                status_code=200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                body=html,
+            )
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            first_worker = executor.submit(
+                run_next_job,
+                factory,
+                fetcher=blocking_fetch,
+                now=now,
+                lease_seconds=60,
+            )
+            assert fetch_started.wait(timeout=5), "stale worker did not reach its fetch"
+
+            with Session(engine) as session:
+                job = session.get(IngestionJob, job_id)
+                assert job is not None
+                assert job.attempts == 1
+                job.lease_expires_at = now - timedelta(seconds=1)
+                session.commit()
+
+            new_claim = _claim_next_job(
+                factory,
+                now + timedelta(seconds=1),
+                lease_seconds=60,
+            )
+            assert new_claim is not None
+            assert new_claim[0] == job_id
+            assert new_claim[2] == 2
+
+            release_fetch.set()
+            stale_result = first_worker.result(timeout=10)
+
+        assert stale_result.status == "lease_lost"
+        with Session(engine) as session:
+            article = session.get(Article, article_id)
+            job = session.get(IngestionJob, job_id)
+            assert article is not None
+            assert article.title == original_title
+            assert article.content == original_content
+            assert article.content_hash == original_hash
+            assert article.processing_status == "pending"
+            assert job is not None
+            assert job.status == "running"
+            assert job.attempts == 2
+    finally:
+        release_fetch.set()
+        with Session(engine) as session:
+            source_id_query = select(Source.id).where(Source.url == source_url).scalar_subquery()
+            session.execute(
+                IngestionJob.__table__.delete().where(IngestionJob.source_id == source_id_query)
+            )
+            session.execute(Article.__table__.delete().where(Article.source_id == source_id_query))
+            session.execute(Source.__table__.delete().where(Source.url == source_url))
+            session.commit()
+        engine.dispose()
+
 @pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
     reason="TEST_DATABASE_URL فقط در اجرای یکپارچگی PostgreSQL تنظیم می‌شود",
