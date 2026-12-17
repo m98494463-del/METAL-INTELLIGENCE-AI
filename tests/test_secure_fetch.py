@@ -468,6 +468,7 @@ def test_watchdog_shutdowns_the_active_socket():
         {"timeout": -1},
         {"timeout": float("nan")},
         {"timeout": float("inf")},
+        {"timeout": 10**400},
         {"timeout": True},
         {"max_bytes": 0},
         {"max_bytes": 1.5},
