@@ -530,9 +530,13 @@ def run_next_job(
     failed = fatal_error_type is not None or has_article_failures
     if failed:
         status = "failed" if attempt >= max_attempts else "pending"
-        delay = 0 if status == "failed" else min(
-            retry_base_seconds * (2 ** (attempt - 1)),
-            retry_max_seconds,
+        delay = (
+            0
+            if status == "failed"
+            else min(
+                retry_base_seconds * (2 ** (attempt - 1)),
+                retry_max_seconds,
+            )
         )
         error_type = fatal_error_type or "SourceProcessingError"
         available_at = finished_at + timedelta(seconds=delay)
