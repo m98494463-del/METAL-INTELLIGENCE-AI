@@ -202,9 +202,7 @@ def test_dns_timeout_is_bounded(monkeypatch):
 
 
 def test_redirect_to_private_destination_is_rejected(monkeypatch):
-    first_connection = FakeConnection(
-        FakeResponse(302, {"Location": "http://127.0.0.1/private"})
-    )
+    first_connection = FakeConnection(FakeResponse(302, {"Location": "http://127.0.0.1/private"}))
     created = []
     resolver = FakeResolver(
         {
