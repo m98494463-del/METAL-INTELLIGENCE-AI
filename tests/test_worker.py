@@ -472,7 +472,6 @@ def test_stale_worker_failure_cannot_schedule_retry_over_newer_attempt():
         engine.dispose()
 
 
-
 def test_heartbeat_renews_only_the_current_fenced_attempt():
     engine, factory = _session_factory()
     now = datetime(2025, 3, 20, 10, 7, tzinfo=UTC)
