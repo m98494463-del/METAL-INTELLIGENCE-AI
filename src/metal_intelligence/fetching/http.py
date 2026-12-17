@@ -39,8 +39,13 @@ _NAT64_PREFIXES = (
     ipaddress.ip_network("64:ff9b::/96"),
     ipaddress.ip_network("64:ff9b:1::/48"),
 )
-# Azure WireServer is a virtual public IP that exposes platform services to VMs.
-_BLOCKED_SPECIAL_IPV4 = frozenset({ipaddress.IPv4Address("168.63.129.16")})
+# Known platform endpoints that can be internally routed despite global-looking IPs.
+# Azure WireServer is a virtual public IP; IBM reserves these ranges for private endpoints.
+_BLOCKED_SPECIAL_IPV4_NETWORKS = (
+    ipaddress.ip_network("168.63.129.16/32"),
+    ipaddress.ip_network("161.26.0.0/16"),
+    ipaddress.ip_network("166.8.0.0/14"),
+)
 
 
 class FetchError(Exception):
@@ -178,7 +183,9 @@ def _is_unsafe_public_address(
     address: ipaddress.IPv4Address | ipaddress.IPv6Address,
 ) -> bool:
     """آدرس‌های غیرعمومی و IPv4های پنهان‌شده در قالب IPv6 را رد می‌کند."""
-    if isinstance(address, ipaddress.IPv4Address) and address in _BLOCKED_SPECIAL_IPV4:
+    if isinstance(address, ipaddress.IPv4Address) and any(
+        address in network for network in _BLOCKED_SPECIAL_IPV4_NETWORKS
+    ):
         return True
     if not address.is_global or address.is_multicast:
         return True
@@ -197,7 +204,9 @@ def _is_unsafe_public_address(
         if embedded_ipv4 is not None and (
             not embedded_ipv4.is_global
             or embedded_ipv4.is_multicast
-            or embedded_ipv4 in _BLOCKED_SPECIAL_IPV4
+            or any(
+                embedded_ipv4 in network for network in _BLOCKED_SPECIAL_IPV4_NETWORKS
+            )
         ):
             return True
 
