@@ -9,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from metal_intelligence.fetching import FetchResponse
 from metal_intelligence.models import Article, IngestionJob, Source
 from metal_intelligence.worker import run_next_job, run_worker_cycle
+from metal_intelligence.worker.runner import _LeaseHeartbeat
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 FEED_URL = "https://news.example/feeds/metals.xml"
@@ -467,5 +468,54 @@ def test_stale_worker_failure_cannot_schedule_retry_over_newer_attempt():
             assert lease_expires_at == now + timedelta(minutes=10)
             assert job.last_error_type is None
             assert session.scalar(select(Article)) is None
+    finally:
+        engine.dispose()
+
+
+
+def test_heartbeat_renews_only_the_current_fenced_attempt():
+    engine, factory = _session_factory()
+    now = datetime(2025, 3, 20, 10, 7, tzinfo=UTC)
+    url = "https://news.example/direct/heartbeat"
+    try:
+        with factory() as session:
+            source = Source(name="Heartbeat source", url=url)
+            session.add(source)
+            session.flush()
+            job = IngestionJob(
+                source_id=source.id,
+                scheduled_for=now,
+                status="running",
+                attempts=1,
+                max_attempts=3,
+                available_at=now,
+                lease_expires_at=now + timedelta(seconds=5),
+            )
+            session.add(job)
+            session.commit()
+            job_id = job.id
+
+        heartbeat = _LeaseHeartbeat(factory, job_id, 1, now, lease_seconds=30)
+        assert heartbeat.renew_once() is True
+        with factory() as session:
+            job = session.get(IngestionJob, job_id)
+            assert job is not None
+            assert job.lease_expires_at is not None
+            assert job.lease_expires_at > now + timedelta(seconds=20)
+
+            # A reclaimed attempt is fenced out from refreshing the newer lease.
+            job.attempts = 2
+            job.lease_expires_at = now + timedelta(minutes=5)
+            session.commit()
+
+        assert heartbeat.renew_once() is False
+        assert heartbeat.lost_event.is_set()
+        with factory() as session:
+            job = session.get(IngestionJob, job_id)
+            assert job is not None
+            lease_expires_at = job.lease_expires_at
+            if lease_expires_at is not None and lease_expires_at.tzinfo is None:
+                lease_expires_at = lease_expires_at.replace(tzinfo=UTC)
+            assert lease_expires_at == now + timedelta(minutes=5)
     finally:
         engine.dispose()
