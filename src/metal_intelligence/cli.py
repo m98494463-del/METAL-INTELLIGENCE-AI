@@ -23,9 +23,7 @@ def main() -> int:
         try:
             engine = create_database_engine()
             with engine.connect() as connection:
-                server_encoding = connection.execute(
-                    text("SHOW server_encoding")
-                ).scalar_one()
+                server_encoding = connection.execute(text("SHOW server_encoding")).scalar_one()
                 if str(server_encoding).upper() != "UTF8":
                     print(
                         "Database check failed: PostgreSQL server_encoding must be UTF8.",
