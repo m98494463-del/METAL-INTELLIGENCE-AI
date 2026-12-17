@@ -20,6 +20,7 @@ from metal_intelligence.models import Article, IngestionJob, Source
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_POLL_INTERVAL_MINUTES = 15
 DEFAULT_JOB_LEASE_SECONDS = 1800
+DEFAULT_JOB_TIMEOUT_SECONDS = 300
 DEFAULT_RETRY_BASE_SECONDS = 30
 DEFAULT_RETRY_MAX_SECONDS = 3600
 DEFAULT_FETCH_TIMEOUT_SECONDS = 15
@@ -32,6 +33,10 @@ class SourceProcessingError(RuntimeError):
 
 class _LeaseLostError(RuntimeError):
     """Worker دیگر مالک lease نیست و نباید اثر جانبی جدیدی ثبت کند."""
+
+
+class _JobTimeoutError(TimeoutError):
+    """سقف کل زمان اجرای یک Job تمام شده است."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,10 +311,17 @@ def _is_html_response(response: FetchResponse) -> bool:
     return prefix.lower().startswith((b"<!doctype html", b"<html", b"<article", b"<main"))
 
 
-def _fetch_response(url: str, fetcher: Fetcher | None) -> FetchResponse:
-    """دریافت واقعی را با timeout صریح محدود می‌کند؛ fetcher تزریقی برای تست است."""
+def _fetch_response(
+    url: str,
+    fetcher: Fetcher | None,
+    *,
+    timeout_seconds: float,
+) -> FetchResponse:
+    """دریافت واقعی را به timeout باقیماندهٔ Job محدود می‌کند؛ fetcher تزریقی برای تست است."""
+    if timeout_seconds <= 0:
+        raise _JobTimeoutError("Job execution deadline exceeded")
     if fetcher is None:
-        return fetch_url(url, timeout=DEFAULT_FETCH_TIMEOUT_SECONDS)
+        return fetch_url(url, timeout=min(DEFAULT_FETCH_TIMEOUT_SECONDS, timeout_seconds))
     return fetcher(url)
 
 
@@ -334,7 +346,7 @@ def _process_source(
     session_factory: sessionmaker[Session],
     source_id: UUID,
     fetcher: Fetcher | None,
-    check_lease: Callable[[], None],
+    check_lease: Callable[[], float],
 ) -> list[_ArticleOutcome]:
     """شبکه و استخراج را بدون نوشتن Article انجام می‌دهد؛ commit نهایی مالکیت را می‌سنجد."""
     with session_factory() as session:
@@ -343,8 +355,12 @@ def _process_source(
             return []
         source_url = source.url
 
-    check_lease()
-    response = _fetch_response(source_url, fetcher)
+    remaining = check_lease()
+    response = _fetch_response(
+        source_url,
+        fetcher,
+        timeout_seconds=min(DEFAULT_FETCH_TIMEOUT_SECONDS, remaining),
+    )
     preloaded_response = response if _is_html_response(response) else None
     if preloaded_response is not None:
         entries = (
@@ -356,6 +372,7 @@ def _process_source(
         )
     else:
         feed = parse_feed(response.body, response.final_url)
+        check_lease()
         entries = feed.entries
 
     outcomes: list[_ArticleOutcome] = []
@@ -366,9 +383,18 @@ def _process_source(
         try:
             # Direct HTML source bytes were already fetched and validated by the caller.
             # Feed entry URLs are always fetched separately through the SSRF-safe fetcher.
-            article_response = preloaded_response or _fetch_response(entry.url, fetcher)
+            if preloaded_response is not None:
+                article_response = preloaded_response
+            else:
+                remaining = check_lease()
+                article_response = _fetch_response(
+                    entry.url,
+                    fetcher,
+                    timeout_seconds=min(DEFAULT_FETCH_TIMEOUT_SECONDS, remaining),
+                )
             check_lease()
             extracted = extract_html(article_response)
+            check_lease()
             outcomes.append(_ArticleOutcome(entry=entry, extracted=extracted))
         except _LeaseLostError:
             raise
@@ -493,6 +519,7 @@ def run_next_job(
     fetcher: Fetcher | None = None,
     now: datetime | None = None,
     lease_seconds: int = DEFAULT_JOB_LEASE_SECONDS,
+    job_timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
     retry_base_seconds: int = DEFAULT_RETRY_BASE_SECONDS,
     retry_max_seconds: int = DEFAULT_RETRY_MAX_SECONDS,
 ) -> JobRunResult:
@@ -511,6 +538,13 @@ def run_next_job(
     ):
         raise ValueError("retry_max_seconds must be >= retry_base_seconds")
 
+    if (
+        isinstance(job_timeout_seconds, bool)
+        or not isinstance(job_timeout_seconds, int)
+        or job_timeout_seconds < 1
+    ):
+        raise ValueError("job_timeout_seconds must be a positive integer")
+
     claimed = _claim_next_job(session_factory, current, lease_seconds)
     if claimed is None:
         return JobRunResult(status="idle")
@@ -524,10 +558,20 @@ def run_next_job(
         lease_seconds,
     )
     heartbeat.start()
+    job_deadline = time.monotonic() + job_timeout_seconds
+
+    def check_job_progress() -> float:
+        heartbeat.check()
+        remaining = job_deadline - time.monotonic()
+        if remaining <= 0:
+            raise _JobTimeoutError("Job execution deadline exceeded")
+        return remaining
+
     outcomes: list[_ArticleOutcome] = []
     fatal_error_type: str | None = None
     try:
-        outcomes = _process_source(session_factory, source_id, fetcher, heartbeat.check)
+        outcomes = _process_source(session_factory, source_id, fetcher, check_job_progress)
+        check_job_progress()
     except _LeaseLostError:
         heartbeat.lost_event.set()
     except Exception as exc:  # noqa: BLE001 - فقط نام کلاس خطا ذخیره می‌شود.
@@ -591,6 +635,7 @@ def run_worker_cycle(
     poll_interval_minutes: int = DEFAULT_POLL_INTERVAL_MINUTES,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     lease_seconds: int = DEFAULT_JOB_LEASE_SECONDS,
+    job_timeout_seconds: int = DEFAULT_JOB_TIMEOUT_SECONDS,
     retry_base_seconds: int = DEFAULT_RETRY_BASE_SECONDS,
     retry_max_seconds: int = DEFAULT_RETRY_MAX_SECONDS,
 ) -> WorkerCycleResult:
@@ -612,6 +657,7 @@ def run_worker_cycle(
             fetcher=fetcher,
             now=current,
             lease_seconds=lease_seconds,
+            job_timeout_seconds=job_timeout_seconds,
             retry_base_seconds=retry_base_seconds,
             retry_max_seconds=retry_max_seconds,
         )
