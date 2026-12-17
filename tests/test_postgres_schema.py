@@ -175,9 +175,7 @@ def test_sources_table_and_postgres_persistence():
 def test_worker_processes_and_deduplicates_direct_html_on_postgres():
     engine = create_engine(os.environ["TEST_DATABASE_URL"], pool_pre_ping=True)
     source_url = f"https://example.com/direct/{uuid4()}.html"
-    html = (
-        Path(__file__).parent / "fixtures" / "html" / "english_article.html"
-    ).read_bytes()
+    html = (Path(__file__).parent / "fixtures" / "html" / "english_article.html").read_bytes()
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     requested_urls: list[str] = []
 
@@ -217,9 +215,7 @@ def test_worker_processes_and_deduplicates_direct_html_on_postgres():
             job = session.scalar(
                 select(IngestionJob).where(
                     IngestionJob.source_id == source_id,
-                    IngestionJob.scheduled_for == datetime(
-                        2025, 3, 20, 10, 0, tzinfo=UTC
-                    ),
+                    IngestionJob.scheduled_for == datetime(2025, 3, 20, 10, 0, tzinfo=UTC),
                 )
             )
             assert article is not None
@@ -246,9 +242,7 @@ def test_worker_processes_and_deduplicates_direct_html_on_postgres():
             session.execute(
                 IngestionJob.__table__.delete().where(IngestionJob.source_id == source_id_query)
             )
-            session.execute(
-                Article.__table__.delete().where(Article.source_id == source_id_query)
-            )
+            session.execute(Article.__table__.delete().where(Article.source_id == source_id_query))
             session.execute(Source.__table__.delete().where(Source.url == source_url))
             session.commit()
         engine.dispose()
