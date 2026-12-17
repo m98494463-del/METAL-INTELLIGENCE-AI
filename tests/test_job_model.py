@@ -1,6 +1,6 @@
 """آزمون محدودیت‌ها و idempotency مدل IngestionJob."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import create_engine, select
@@ -24,7 +24,7 @@ def test_job_defaults_and_source_relationship(session):
     source = Source(name="Mining feed", url="https://news.example/feed.xml")
     job = IngestionJob(
         source=source,
-        scheduled_for=datetime(2025, 3, 20, 10, 0, tzinfo=timezone.utc),
+        scheduled_for=datetime(2025, 3, 20, 10, 0, tzinfo=UTC),
     )
     session.add(job)
     session.commit()

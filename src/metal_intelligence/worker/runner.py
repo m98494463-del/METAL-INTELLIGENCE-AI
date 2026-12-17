@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Callable
 from uuid import UUID
 
 from sqlalchemy import and_, or_, select, update
@@ -286,7 +286,7 @@ def _extract_article(
         return False
 
     try:
-        # Every article fetch, including feed-provided links and redirects, goes through SSRF-safe fetch_url.
+        # Every article URL and redirect is fetched through the SSRF-safe fetcher.
         response = fetcher(entry.url)
         extracted = extract_html(response)
     except Exception:
