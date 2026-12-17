@@ -367,6 +367,7 @@ def test_redirected_direct_article_retains_configured_original_url():
     finally:
         engine.dispose()
 
+
 def _seed_pending_job(factory, source_url: str, now: datetime) -> None:
     with factory() as session:
         source = Source(name="Lease fencing source", url=source_url)
