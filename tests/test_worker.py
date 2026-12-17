@@ -624,7 +624,10 @@ def test_worker_job_timeout_stops_before_article_persistence(monkeypatch):
     def monotonic():
         return clock["value"]
 
-    monkeypatch.setattr(worker_runner.time, "monotonic", monotonic)
+    class FakeClock:
+        monotonic = staticmethod(monotonic)
+
+    monkeypatch.setattr(worker_runner, "time", FakeClock())
     try:
         with factory() as session:
             session.add(Source(name="Job timeout", url=url))
