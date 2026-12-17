@@ -410,7 +410,17 @@ def _commit_job_result(
             )
             .with_for_update()
         )
-        if job is None or job.lease_expires_at is None or job.lease_expires_at <= current:
+        if job is None:
+            session.rollback()
+            return False
+        lease_expires_at = job.lease_expires_at
+        if lease_expires_at is None:
+            session.rollback()
+            return False
+        # SQLite drops tzinfo from DateTime(timezone=True); interpret stored UTC values as UTC.
+        if lease_expires_at.tzinfo is None:
+            lease_expires_at = lease_expires_at.replace(tzinfo=UTC)
+        if lease_expires_at <= current:
             session.rollback()
             return False
 
