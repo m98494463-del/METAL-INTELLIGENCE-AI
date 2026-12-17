@@ -24,9 +24,9 @@ SOURCES = (
         "url": "https://poollnews.ir/category/صنعت-و-تجارت/معدن/feed/",
     },
     {
-        "name": "Financial Post Atom (English)",
+        "name": "PoolNews Mining Atom (Persian)",
         "kind": "atom",
-        "url": "https://financialpost.com/feed/atom",
+        "url": "https://poollnews.ir/category/صنعت-و-تجارت/معدن/feed/atom/",
     },
     {
         "name": "PoolNews direct article (Persian)",
@@ -73,6 +73,7 @@ def run_source(source: dict[str, str]) -> dict[str, Any]:
         "success": False,
         "source_fetch_ms": None,
         "http_status": None,
+        "content_type": None,
         "feed_version": None,
         "feed_entries": None,
         "feed_parse_ms": None,
@@ -89,6 +90,14 @@ def run_source(source: dict[str, str]) -> dict[str, Any]:
         response = fetch_url(source["url"], timeout=FETCH_TIMEOUT_SECONDS)
         report["source_fetch_ms"] = _elapsed_ms(source_fetch_started)
         report["http_status"] = response.status_code
+        report["content_type"] = next(
+            (
+                value
+                for key, value in response.headers.items()
+                if key.lower() == "content-type"
+            ),
+            None,
+        )
 
         if source["kind"] == "html":
             sample, error_type = _extract_response(response)
