@@ -41,7 +41,7 @@ def test_job_defaults_and_source_relationship(session):
 
 def test_job_unique_schedule_prevents_duplicate_enqueue(session):
     source = Source(name="Mining feed", url="https://news.example/feed.xml")
-    scheduled_for = datetime(2025, 3, 20, 10, 0, tzinfo=timezone.utc)
+    scheduled_for = datetime(2025, 3, 20, 10, 0, tzinfo=UTC)
     session.add_all(
         [
             IngestionJob(source=source, scheduled_for=scheduled_for),
@@ -65,7 +65,7 @@ def test_job_rejects_unbounded_or_invalid_retry_counts(session, max_attempts):
     with pytest.raises(ValueError):
         IngestionJob(
             source=Source(name="Mining feed", url="https://news.example/feed.xml"),
-            scheduled_for=datetime(2025, 3, 20, 10, 0, tzinfo=timezone.utc),
+            scheduled_for=datetime(2025, 3, 20, 10, 0, tzinfo=UTC),
             max_attempts=max_attempts,
         )
 
@@ -75,6 +75,6 @@ def test_job_rejects_invalid_attempt_counts(session, attempts):
     with pytest.raises(ValueError):
         IngestionJob(
             source=Source(name="Mining feed", url="https://news.example/feed.xml"),
-            scheduled_for=datetime(2025, 3, 20, 10, 0, tzinfo=timezone.utc),
+            scheduled_for=datetime(2025, 3, 20, 10, 0, tzinfo=UTC),
             attempts=attempts,
         )
