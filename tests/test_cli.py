@@ -99,6 +99,7 @@ def test_worker_command_runs_one_cycle_and_disposes_engine(monkeypatch, capsys):
         worker_poll_interval_minutes=15,
         worker_max_attempts=3,
         worker_job_lease_seconds=1800,
+        worker_job_timeout_seconds=300,
         worker_retry_base_seconds=30,
         worker_retry_max_seconds=3600,
     )
@@ -110,6 +111,7 @@ def test_worker_command_runs_one_cycle_and_disposes_engine(monkeypatch, capsys):
             "poll_interval_minutes": 15,
             "max_attempts": 3,
             "lease_seconds": 1800,
+            "job_timeout_seconds": 300,
             "retry_base_seconds": 30,
             "retry_max_seconds": 3600,
         }
