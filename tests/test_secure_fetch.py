@@ -391,7 +391,11 @@ def test_invalid_response_framing_is_rejected(monkeypatch):
         "64:ff9b:1::7f00:1",
         "2002:7f00:1::1",
         "168.63.129.16",
+        "161.26.0.10",
+        "166.8.0.1",
         "2002:a83f:8110::1",
+        "2002:a11a:a::1",
+        "2002:a608:1::1",
     ],
 )
 def test_multicast_nat64_private_6to4_and_azure_platform_targets_are_rejected(address):
