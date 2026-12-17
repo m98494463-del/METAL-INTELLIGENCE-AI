@@ -34,13 +34,15 @@ CREATE DATABASE metal_intelligence
 
 ## راه‌اندازی محیط توسعه
 
+ابتدا ابزار `uv` نسخهٔ `0.13.17` را مستقل از محیط مجازی پروژه نصب کنید؛ برای نمونه با `pipx`:
+
 ~~~bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install uv==0.13.17
+pipx install uv==0.13.17
 uv sync --locked --extra dev
 cp .env.example .env
 ~~~
+
+فرمان `uv sync` محیط مجازی `.venv` را ایجاد و دقیقاً نسخه‌های ثبت‌شده در `uv.lock` را نصب می‌کند. پس از تغییر وابستگی‌ها، فایل قفل را با `uv lock` به‌روزرسانی و همراه تغییرات ثبت کنید.
 
 سپس مقدار METAL_AI_DATABASE_URL را در فایل محلی .env تنظیم کنید. فایل .env در Git ثبت نمی‌شود.
 
