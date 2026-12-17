@@ -89,27 +89,22 @@ class FetchResponse:
 
 
 def _getresponse_preserving_socket(connection):
-    """پاسخ را می‌خواند، اما socket را تا پایان خواندن body باز نگه می‌دارد.
+    """پاسخ را parse می‌کند، اما socket را تا پایان خواندن بدنه باز نگه می‌دارد.
 
-    HTTPConnection.getresponse() در پاسخ‌های Connection: close خود connection
-    را فوراً می‌بندد. در این Fetcher باید watchdog و reader تا پایان body به همان
-    socket دسترسی داشته باشند؛ مالکیت نهایی اتصال در finally آزاد می‌شود.
+    HTTPConnection.getresponse() برای پاسخ‌های Connection: close سوکت را
+    می‌بندد. ساخت مستقیم HTTPResponse با response_class همان parser استاندارد
+    را به‌کار می‌گیرد، بدون وابستگی به state و attributeهای خصوصی http.client.
+    اتصال در finally پس از اتمام یا رد پاسخ بسته می‌شود.
     """
-    state = connection._HTTPConnection__state
-    if state != http.client._CS_REQ_SENT or connection._HTTPConnection__response:
-        raise http.client.ResponseNotReady(state)
-
-    response = connection.response_class(connection.sock, method=connection._method)
+    if connection.sock is None:
+        raise http.client.RemoteDisconnected("Connection closed before response headers.")
+    response = connection.response_class(connection.sock, method="GET")
     try:
         response.begin()
     except Exception:
         response.close()
         raise
-
-    connection._HTTPConnection__state = http.client._CS_IDLE
-    connection._HTTPConnection__response = response
     return response
-
 
 class _PinnedHTTPConnection(http.client.HTTPConnection):
     """HTTPConnection که فقط به IP از قبل اعتبارسنجی‌شده متصل می‌شود."""
