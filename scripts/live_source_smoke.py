@@ -57,15 +57,19 @@ def _extract_sample(url: str) -> tuple[dict[str, Any], str | None]:
         "extracted_characters": 0,
         "content_sha256": None,
     }
+    fetch_started = time.perf_counter()
     try:
-        response, fetch_ms = _fetch(url)
-        record["sample_fetch_ms"] = fetch_ms
+        response = fetch_url(url, timeout=FETCH_TIMEOUT_SECONDS)
+        record["sample_fetch_ms"] = _elapsed_ms(fetch_started)
         record["sample_http_status"] = response.status_code
         extracted = extract_html(response)
         record["extracted_characters"] = len(extracted.text)
         record["content_sha256"] = extracted.content_hash
         return record, None
     except Exception as exc:  # noqa: BLE001 - only the exception class is retained.
+        if record["sample_fetch_ms"] is None:
+            record["sample_fetch_ms"] = _elapsed_ms(fetch_started)
+        record["sample_http_status"] = getattr(exc, "status_code", None)
         return record, type(exc).__name__[:100]
 
 
@@ -84,13 +88,15 @@ def run_source(source: dict[str, str]) -> dict[str, Any]:
         "sample_articles_attempted": 0,
         "sample_article": None,
         "article_errors": [],
+        "sample_article_attempts": [],
         "last_error_type": None,
         "total_ms": None,
     }
 
+    source_fetch_started = time.perf_counter()
     try:
-        response, source_fetch_ms = _fetch(source["url"])
-        report["source_fetch_ms"] = source_fetch_ms
+        response = fetch_url(source["url"], timeout=FETCH_TIMEOUT_SECONDS)
+        report["source_fetch_ms"] = _elapsed_ms(source_fetch_started)
         report["http_status"] = response.status_code
 
         if source["kind"] == "html":
@@ -116,6 +122,7 @@ def run_source(source: dict[str, str]) -> dict[str, Any]:
         for entry in feed.entries[:MAX_FEED_ARTICLE_ATTEMPTS]:
             sample, error_type = _extract_sample(entry.url)
             report["sample_articles_attempted"] += 1
+            report["sample_article_attempts"].append(sample)
             if error_type is None:
                 report["sample_article"] = sample
                 report["success"] = True
@@ -129,6 +136,8 @@ def run_source(source: dict[str, str]) -> dict[str, Any]:
                 else "ArticleExtractionFailed"
             )
     except Exception as exc:  # noqa: BLE001 - do not write exception messages or response bodies.
+        if report["source_fetch_ms"] is None:
+            report["source_fetch_ms"] = _elapsed_ms(source_fetch_started)
         report["last_error_type"] = type(exc).__name__[:100]
         report["http_status"] = getattr(exc, "status_code", None)
     finally:
