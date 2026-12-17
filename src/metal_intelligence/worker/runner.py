@@ -201,6 +201,7 @@ class _LeaseHeartbeat:
         self._interval = max(0.05, lease_seconds / 3)
         self._stop_event = threading.Event()
         self.lost_event = threading.Event()
+        self.renewed_event = threading.Event()
         self._thread: threading.Thread | None = None
 
     def current_time(self) -> datetime:
@@ -234,6 +235,8 @@ class _LeaseHeartbeat:
             return False
         if not renewed:
             self.lost_event.set()
+        else:
+            self.renewed_event.set()
         return renewed
 
     def _run(self) -> None:
