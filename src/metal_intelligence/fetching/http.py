@@ -88,6 +88,29 @@ class FetchResponse:
     body: bytes
 
 
+def _getresponse_preserving_socket(connection):
+    """پاسخ را می‌خواند، اما socket را تا پایان خواندن body باز نگه می‌دارد.
+
+    HTTPConnection.getresponse() در پاسخ‌های Connection: close خود connection
+    را فوراً می‌بندد. در این Fetcher باید watchdog و reader تا پایان body به همان
+    socket دسترسی داشته باشند؛ مالکیت نهایی اتصال در finally آزاد می‌شود.
+    """
+    state = connection._HTTPConnection__state
+    if state != http.client._CS_REQ_SENT or connection._HTTPConnection__response:
+        raise http.client.ResponseNotReady(state)
+
+    response = connection.response_class(connection.sock, method=connection._method)
+    try:
+        response.begin()
+    except Exception:
+        response.close()
+        raise
+
+    connection._HTTPConnection__state = http.client._CS_IDLE
+    connection._HTTPConnection__response = response
+    return response
+
+
 class _PinnedHTTPConnection(http.client.HTTPConnection):
     """HTTPConnection که فقط به IP از قبل اعتبارسنجی‌شده متصل می‌شود."""
 
@@ -100,6 +123,9 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
             (self._pinned_address, self.port),
             timeout=self.timeout,
         )
+
+    def getresponse(self):
+        return _getresponse_preserving_socket(self)
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -136,6 +162,9 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         except Exception:
             self.close()
             raise
+
+    def getresponse(self):
+        return _getresponse_preserving_socket(self)
 
 
 def _is_unsafe_public_address(
