@@ -49,8 +49,10 @@ jobs:
       - name: آزمایش Migrationها
         run: |
           alembic upgrade head
+          alembic check
           alembic downgrade base
           alembic upgrade head
+          alembic check
       - name: بررسی اتصال برنامه به PostgreSQL
         run: python -m metal_intelligence db-check
       - name: اجرای تست‌ها

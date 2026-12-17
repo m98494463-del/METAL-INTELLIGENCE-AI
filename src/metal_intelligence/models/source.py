@@ -4,11 +4,22 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, Index, String, Uuid, func, text
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    Index,
+    String,
+    Uuid,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from metal_intelligence.db.base import Base
+from metal_intelligence.urls import normalize_source_url
 
 SOURCE_CONFIG_TYPE = JSON().with_variant(JSONB(), "postgresql")
 
@@ -17,7 +28,13 @@ class Source(Base):
     """یک منبع خبر یا مقاله که توسط مدیر سامانه تعریف می‌شود."""
 
     __tablename__ = "sources"
-    __table_args__ = (Index("ix_sources_enabled", "enabled"),)
+    __table_args__ = (
+        Index("ix_sources_enabled", "enabled"),
+        CheckConstraint(
+            "url LIKE 'http://%' OR url LIKE 'https://%'",
+            name="url_http_scheme",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -49,3 +66,8 @@ class Source(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+
+    @validates("url")
+    def validate_and_normalize_url(self, _key: str, value: str) -> str:
+        """URL را پیش از ذخیره canonical می‌کند و scheme ناامن را رد می‌کند."""
+        return normalize_source_url(value)
