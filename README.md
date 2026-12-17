@@ -4,7 +4,7 @@
 
 ## وضعیت فعلی
 
-بخش نخست مرحلهٔ ۳ پیاده‌سازی شده است: مدل `Article`، migration مربوط به آن و استخراج متن مقاله از HTML خامِ دریافت‌شده با `fetch_url`. خواندن RSS/Atom، Job و Worker هنوز پیاده‌سازی نشده‌اند.
+مرحلهٔ ۳ پیاده‌سازی شده است: مدل‌های `Article` و `IngestionJob`، خواندن آفلاین RSS/Atom، استخراج متن کامل HTML و Worker دارای retry محدود و idempotency.
 
 ## اصول غیرقابل‌مذاکره
 
@@ -56,7 +56,7 @@ cp .env.example .env
 | بررسی اتصال و کدگذاری دیتابیس | uv run --locked python -m metal_intelligence db-check |
 | تست‌ها | uv run --locked pytest -q |
 | استخراج متن HTML از پاسخ `fetch_url` | `extract_html(response)` |
-| اجرای Worker | هنوز پیاده‌سازی نشده است |
+| اجرای یک چرخه Worker | `uv run --locked python -m metal_intelligence worker` |
 
 ## دریافت امن وب
 
@@ -73,6 +73,16 @@ cp .env.example .env
 جدول `articles` هر رکورد را به یک `source` متصل می‌کند و URL ورودی مقاله را در `original_url` نگه می‌دارد. یکتایی بر اساس `(source_id, original_url)` اعمال می‌شود تا اجرای تکراری یک منبع رکورد تکراری نسازد. `published_at` nullable است و هرگز با زمان دریافت یا زمان درج رکورد پر نمی‌شود. `content_hash` هش SHA-256 متن استخراج‌شده است. وضعیت پردازش و حقوق نشر مستقل هستند؛ مقدار اولیهٔ حقوق نشر `unknown` است و هیچ مسیر انتشار WordPress در این مرحله وجود ندارد.
 
 تابع `extract_html` فقط یک `FetchResponse` را می‌پذیرد و `response.body` را به Trafilatura می‌دهد؛ از `trafilatura.fetch_url` یا هر درخواست شبکه‌ای دیگری استفاده نمی‌کند. بنابراین تمام دریافت‌ها و redirectها همچنان باید از `fetch_url` عبور کنند. تگ `rel=canonical` صفحه برای تعیین `original_url` یا تشخیص تکراری استفاده نمی‌شود. تاریخ متنی فقط وقتی ذخیره می‌شود که از metadata صفحه parse شود و timezone داشته باشد؛ تاریخ نامشخص یا بدون timezone به‌صورت `NULL` باقی می‌ماند.
+
+## دریافت RSS/Atom و Worker
+
+ماژول `parse_feed` فقط `bytes` را می‌پذیرد و آن‌ها را با `feedparser` به RSS یا Atom تبدیل می‌کند. URL فید هرگز به feedparser داده نمی‌شود؛ دریافت فید فقط از مسیر `fetch_url` است. ورودی‌های فاقد لینک HTTP(S)، موارد تکراری، فیدهای خراب، DTD/ENTITY و فیدهای بزرگ‌تر از ۲ مگابایت یا ۱۰۰ ورودی رد یا حذف می‌شوند. تاریخ انتشار تنها از فیلد publication خود فید خوانده می‌شود؛ فیلد `updated` جای تاریخ انتشار را نمی‌گیرد و تاریخ فاقد timezone خالی می‌ماند.
+
+خلاصه و description داخل RSS/Atom به‌عنوان متن مقاله ذخیره نمی‌شوند. Worker برای هر URL مقاله، صفحه HTML را با `fetch_url` جداگانه دریافت می‌کند و سپس `extract_html` را اجرا می‌کند. اگر URL منبع مستقیماً یک صفحه HTML باشد، همان صفحه به‌عنوان یک مقاله پردازش می‌شود. در نتیجه هر لینک مقاله، از جمله لینک‌های بیرون‌آمده از Feed، دوباره از کنترل SSRF و redirectهای امن عبور می‌کند.
+
+جدول `ingestion_jobs` هر نوبت رصد یک منبع را ثبت می‌کند. قید یکتایی `(source_id, scheduled_for)` از enqueue تکراری در یک بازه جلوگیری می‌کند. Worker برای claim کردن Job از row lock با `SKIP LOCKED` استفاده می‌کند و lease سی‌دقیقه‌ای دارد تا پس از crash، Job قابل‌بازیابی باشد. سه تلاش پیش‌فرض با backoff نمایی از ۳۰ ثانیه و سقف یک ساعت اعمال می‌شود. فقط نوع خطا ذخیره می‌شود؛ متن exception، URL و محتوای دریافتی در `last_error_type` نوشته نمی‌شوند.
+
+فرمان `worker` یک چرخه را اجرا می‌کند: Jobهای منابع فعال را در slotهای ۱۵ دقیقه‌ای enqueue می‌کند و تمام Jobهای آماده را پردازش می‌کند. آن را می‌توان از cron یا systemd timer مثلاً هر ۳۰ ثانیه فراخوانی کرد؛ اجرای مکرر در همان slot رکورد Job جدید نمی‌سازد و برای برداشتن retryهای backoffدار مفید است. فاصلهٔ poll، حداکثر تلاش‌ها، lease و backoff از طریق متغیرهای `METAL_AI_WORKER_*` در `.env` قابل تنظیم‌اند. Worker دائمی یا scheduler داخلی در این مرحله وجود ندارد.
 
 ## آزمون‌ها و CI
 

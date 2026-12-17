@@ -23,6 +23,7 @@ from metal_intelligence.urls import normalize_source_url
 
 if TYPE_CHECKING:
     from metal_intelligence.models.article import Article
+    from metal_intelligence.models.job import IngestionJob
 
 SOURCE_CONFIG_TYPE = JSON().with_variant(JSONB(), "postgresql")
 
@@ -53,6 +54,10 @@ class Source(Base):
         server_default=text("true"),
     )
     articles: Mapped[list["Article"]] = relationship(
+        back_populates="source",
+        passive_deletes=True,
+    )
+    jobs: Mapped[list["IngestionJob"]] = relationship(
         back_populates="source",
         passive_deletes=True,
     )

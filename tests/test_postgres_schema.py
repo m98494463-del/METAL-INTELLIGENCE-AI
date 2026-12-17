@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from metal_intelligence.models import Article, Source
+from metal_intelligence.models import Article, IngestionJob, Source
 
 
 @pytest.mark.skipif(
@@ -22,9 +22,10 @@ def test_sources_table_and_postgres_persistence():
 
     try:
         inspector = inspect(engine)
-        assert {"sources", "articles"} <= set(inspector.get_table_names())
+        assert {"sources", "articles", "ingestion_jobs"} <= set(inspector.get_table_names())
         columns = {column["name"] for column in inspector.get_columns("sources")}
         article_columns = {column["name"] for column in inspector.get_columns("articles")}
+        job_columns = {column["name"] for column in inspector.get_columns("ingestion_jobs")}
         assert {
             "id",
             "source_id",
@@ -38,6 +39,20 @@ def test_sources_table_and_postgres_persistence():
             "created_at",
             "updated_at",
         } <= article_columns
+        assert {
+            "id",
+            "source_id",
+            "scheduled_for",
+            "status",
+            "attempts",
+            "max_attempts",
+            "available_at",
+            "lease_expires_at",
+            "finished_at",
+            "last_error_type",
+            "created_at",
+            "updated_at",
+        } <= job_columns
         assert {
             "id",
             "name",
@@ -88,6 +103,43 @@ def test_sources_table_and_postgres_persistence():
             assert len(saved_article.content_hash) == 64
             assert saved_article.processing_status == "extracted"
             assert saved_article.copyright_status == "review_required"
+
+            scheduled_for = datetime(2025, 3, 20, 10, 0, tzinfo=UTC)
+            job = IngestionJob(
+                source=source,
+                scheduled_for=scheduled_for,
+                attempts=1,
+                max_attempts=3,
+                status="pending",
+                available_at=scheduled_for,
+            )
+            session.add(job)
+            session.commit()
+            saved_job = session.scalar(
+                select(IngestionJob).where(
+                    IngestionJob.source_id == source.id,
+                    IngestionJob.scheduled_for == scheduled_for,
+                )
+            )
+            assert saved_job is not None
+            assert saved_job.attempts == 1
+            assert saved_job.max_attempts == 3
+
+            session.add(
+                IngestionJob(
+                    source=source,
+                    scheduled_for=scheduled_for,
+                    available_at=scheduled_for,
+                )
+            )
+            with pytest.raises(IntegrityError):
+                session.commit()
+            session.rollback()
+
+            saved_job = session.scalar(select(IngestionJob).where(IngestionJob.id == job.id))
+            assert saved_job is not None
+            session.delete(saved_job)
+            session.commit()
 
             session.add(Article(source=source, original_url=article_url))
             with pytest.raises(IntegrityError):
