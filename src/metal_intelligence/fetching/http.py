@@ -114,9 +114,11 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
         super().__init__(host, port, timeout=timeout)
 
     def connect(self) -> None:
+        deadline = getattr(self, "_fetch_deadline", None)
+        timeout = _remaining_time(deadline) if deadline is not None else self.timeout
         self.sock = socket.create_connection(
             (self._pinned_address, self.port),
-            timeout=self.timeout,
+            timeout=timeout,
         )
 
     def getresponse(self):
@@ -138,9 +140,11 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         super().__init__(host, port, timeout=timeout, context=context)
 
     def connect(self) -> None:
+        deadline = getattr(self, "_fetch_deadline", None)
+        timeout = _remaining_time(deadline) if deadline is not None else self.timeout
         raw_socket = socket.create_connection(
             (self._pinned_address, self.port),
-            timeout=self.timeout,
+            timeout=timeout,
         )
         # قبل از TLS handshake مرجع socket را منتشر می‌کنیم تا watchdog
         # بتواند handshake معطل‌شده را نیز با shutdown قطع کند.
@@ -152,7 +156,9 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
                 do_handshake_on_connect=False,
             )
             self.sock = tls_socket
-            tls_socket.settimeout(self.timeout)
+            tls_socket.settimeout(
+                _remaining_time(deadline) if deadline is not None else self.timeout
+            )
             tls_socket.do_handshake()
         except Exception:
             self.close()
@@ -370,6 +376,8 @@ def _request_one_ip(
 ):
     remaining = _remaining_time(deadline)
     connection = _build_pinned_connection(parsed_url, address, remaining)
+    # اتصال TCP و TLS نیز باید از زمان deadline مطلق استفاده کنند، نه timeout اولیه.
+    connection._fetch_deadline = deadline
     response = None
     expired = threading.Event()
     watchdog = threading.Timer(
