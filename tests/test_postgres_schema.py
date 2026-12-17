@@ -1,7 +1,9 @@
 """آزمون یکپارچگی طرح‌واره و نوشتن داده روی PostgreSQL."""
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from threading import Event
 from pathlib import Path
 from uuid import uuid4
 
@@ -12,7 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from metal_intelligence.fetching import FetchResponse
 from metal_intelligence.models import Article, IngestionJob, Source
-from metal_intelligence.worker import run_worker_cycle
+from metal_intelligence.worker import run_next_job, run_worker_cycle
 
 
 @pytest.mark.skipif(
@@ -243,5 +245,247 @@ def test_worker_processes_and_deduplicates_direct_html_on_postgres():
             )
             session.execute(Article.__table__.delete().where(Article.source_id == source_id_query))
             session.execute(Source.__table__.delete().where(Source.url == source_url))
+            session.commit()
+        engine.dispose()
+
+
+
+@pytest.mark.skipif(
+    not os.getenv("TEST_DATABASE_URL"),
+    reason="TEST_DATABASE_URL فقط در اجرای یکپارچگی PostgreSQL تنظیم می‌شود",
+)
+def test_postgres_stale_worker_cannot_write_article_after_reclaim():
+    """یک Worker قدیمی نباید Article بنویسد یا Job تلاش جدید را finalize کند."""
+    engine = create_engine(os.environ["TEST_DATABASE_URL"], pool_pre_ping=True)
+    source_url = f"https://example.com/fenced/{uuid4()}.html"
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    fetch_started = Event()
+    release_fetch = Event()
+    now = datetime.now(UTC)
+    html = (
+        Path(__file__).parent / "fixtures" / "html" / "english_article.html"
+    ).read_bytes()
+
+    try:
+        with Session(engine) as session:
+            source = Source(name="PostgreSQL fencing source", url=source_url)
+            session.add(source)
+            session.flush()
+            source_id = source.id
+            job = IngestionJob(
+                source_id=source_id,
+                scheduled_for=now,
+                status="pending",
+                attempts=0,
+                max_attempts=3,
+                available_at=now,
+            )
+            session.add(job)
+            session.commit()
+            job_id = job.id
+
+        def blocking_fetch(url: str) -> FetchResponse:
+            assert url == source_url
+            fetch_started.set()
+            if not release_fetch.wait(timeout=10):
+                raise TimeoutError("test did not release the blocked fetch")
+            return FetchResponse(
+                requested_url=url,
+                final_url=url,
+                status_code=200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                body=html,
+            )
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            first_worker = executor.submit(
+                run_next_job,
+                factory,
+                fetcher=blocking_fetch,
+                now=now,
+                lease_seconds=60,
+            )
+            assert fetch_started.wait(timeout=5), "first worker did not reach its fetch"
+
+            # A second PostgreSQL connection cannot claim the same unexpired Job.
+            second_worker = run_next_job(
+                factory,
+                fetcher=lambda _url: pytest.fail("second worker must not fetch"),
+                now=now,
+                lease_seconds=60,
+            )
+            assert second_worker.status == "idle"
+
+            # Simulate the lease being reclaimed by a newer attempt on another connection.
+            with Session(engine) as session:
+                reclaimed = session.scalar(
+                    select(IngestionJob).where(IngestionJob.id == job_id)
+                )
+                assert reclaimed is not None
+                assert reclaimed.attempts == 1
+                reclaimed.attempts = 2
+                reclaimed.lease_expires_at = now + timedelta(minutes=5)
+                session.commit()
+
+            release_fetch.set()
+            stale_result = first_worker.result(timeout=10)
+
+        assert stale_result.status == "lease_lost"
+        with Session(engine) as session:
+            saved_job = session.get(IngestionJob, job_id)
+            saved_article = session.scalar(
+                select(Article).where(
+                    Article.source_id == source_id,
+                    Article.original_url == source_url,
+                )
+            )
+            assert saved_job is not None
+            assert saved_job.status == "running"
+            assert saved_job.attempts == 2
+            assert saved_article is None
+    finally:
+        release_fetch.set()
+        with Session(engine) as session:
+            source_id_query = (
+                select(Source.id).where(Source.url == source_url).scalar_subquery()
+            )
+            session.execute(
+                IngestionJob.__table__.delete().where(
+                    IngestionJob.source_id == source_id_query
+                )
+            )
+            session.execute(
+                Article.__table__.delete().where(Article.source_id == source_id_query)
+            )
+            session.execute(Source.__table__.delete().where(Source.url == source_url))
+            session.commit()
+        engine.dispose()
+
+
+@pytest.mark.skipif(
+    not os.getenv("TEST_DATABASE_URL"),
+    reason="TEST_DATABASE_URL فقط در اجرای یکپارچگی PostgreSQL تنظیم می‌شود",
+)
+def test_postgres_skip_locked_claims_an_unlocked_job_without_waiting():
+    """قفل ردیف قدیمی باید با SKIP LOCKED رد شود و Job بعدی قابل claim بماند."""
+    engine = create_engine(os.environ["TEST_DATABASE_URL"], pool_pre_ping=True)
+    first_url = f"https://example.com/locked/{uuid4()}.html"
+    second_url = f"https://example.com/available/{uuid4()}.html"
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    fetch_started = Event()
+    now = datetime.now(UTC)
+    html = (
+        Path(__file__).parent / "fixtures" / "html" / "english_article.html"
+    ).read_bytes()
+    first_source_id = None
+    second_source_id = None
+    first_job_id = None
+    second_job_id = None
+    locked_session = None
+    locked_transaction = None
+
+    try:
+        with Session(engine) as session:
+            first_source = Source(name="Locked PostgreSQL source", url=first_url)
+            second_source = Source(name="Available PostgreSQL source", url=second_url)
+            session.add_all([first_source, second_source])
+            session.flush()
+            first_source_id = first_source.id
+            second_source_id = second_source.id
+            first_job = IngestionJob(
+                source_id=first_source_id,
+                scheduled_for=now - timedelta(minutes=2),
+                status="pending",
+                attempts=0,
+                max_attempts=3,
+                available_at=now - timedelta(minutes=2),
+            )
+            second_job = IngestionJob(
+                source_id=second_source_id,
+                scheduled_for=now - timedelta(minutes=1),
+                status="pending",
+                attempts=0,
+                max_attempts=3,
+                available_at=now - timedelta(minutes=1),
+            )
+            session.add_all([first_job, second_job])
+            session.commit()
+            first_job_id = first_job.id
+            second_job_id = second_job.id
+
+        # Keep the oldest eligible Job row locked on a dedicated connection.
+        locked_session = Session(engine)
+        locked_transaction = locked_session.begin()
+        locked_row = locked_session.scalar(
+            select(IngestionJob)
+            .where(IngestionJob.id == first_job_id)
+            .with_for_update()
+        )
+        assert locked_row is not None
+
+        def fetch_second_source(url: str) -> FetchResponse:
+            assert url == second_url
+            fetch_started.set()
+            return FetchResponse(
+                requested_url=url,
+                final_url=url,
+                status_code=200,
+                headers={"content-type": "text/html; charset=utf-8"},
+                body=html,
+            )
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            worker = executor.submit(
+                run_next_job,
+                factory,
+                fetcher=fetch_second_source,
+                now=now,
+                lease_seconds=60,
+            )
+            try:
+                result = worker.result(timeout=5)
+            except TimeoutError:
+                # Release the lock so a failed implementation cannot strand the worker.
+                locked_transaction.rollback()
+                locked_session.close()
+                locked_transaction = None
+                locked_session = None
+                worker.result(timeout=10)
+                raise AssertionError("claim waited on the locked row instead of using SKIP LOCKED")
+
+        assert fetch_started.is_set()
+        assert result.status == "succeeded"
+        assert result.source_id == second_source_id
+        with Session(engine) as session:
+            first_job = session.get(IngestionJob, first_job_id)
+            second_job = session.get(IngestionJob, second_job_id)
+            article = session.scalar(
+                select(Article).where(
+                    Article.source_id == second_source_id,
+                    Article.original_url == second_url,
+                )
+            )
+            assert first_job is not None
+            assert first_job.status == "pending"
+            assert first_job.attempts == 0
+            assert second_job is not None
+            assert second_job.status == "succeeded"
+            assert second_job.attempts == 1
+            assert article is not None
+            assert article.processing_status == "extracted"
+    finally:
+        if locked_transaction is not None:
+            locked_transaction.rollback()
+        if locked_session is not None:
+            locked_session.close()
+        with Session(engine) as session:
+            source_ids = select(Source.id).where(Source.url.in_([first_url, second_url]))
+            session.execute(
+                IngestionJob.__table__.delete().where(IngestionJob.source_id.in_(source_ids))
+            )
+            session.execute(
+                Article.__table__.delete().where(Article.source_id.in_(source_ids))
+            )
+            session.execute(Source.__table__.delete().where(Source.url.in_([first_url, second_url])))
             session.commit()
         engine.dispose()
