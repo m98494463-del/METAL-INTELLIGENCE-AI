@@ -449,6 +449,65 @@ def test_https_connection_uses_original_hostname_and_explicit_handshake(monkeypa
     connection.close()
 
 
+def test_tcp_connect_uses_remaining_absolute_deadline(monkeypatch):
+    calls = []
+    fake_socket = FakeSocket()
+    monkeypatch.setattr(
+        fetch_module,
+        "_remaining_time",
+        lambda deadline: 0.375,
+    )
+    monkeypatch.setattr(
+        socket,
+        "create_connection",
+        lambda address, timeout: calls.append((address, timeout)) or fake_socket,
+    )
+    connection = fetch_module._PinnedHTTPConnection(
+        "news.example",
+        80,
+        "93.184.216.34",
+        timeout=2.0,
+    )
+    connection._fetch_deadline = 123.0
+
+    connection.connect()
+
+    assert calls == [(("93.184.216.34", 80), 0.375)]
+    connection.close()
+
+
+def test_tls_handshake_uses_remaining_absolute_deadline(monkeypatch):
+    raw_socket = FakeSocket()
+    tls_socket = FakeSocket()
+    calls = []
+    monkeypatch.setattr(fetch_module, "_remaining_time", lambda deadline: 0.25)
+    monkeypatch.setattr(
+        socket,
+        "create_connection",
+        lambda address, timeout: calls.append((address, timeout)) or raw_socket,
+    )
+
+    class FakeTLSContext:
+        def wrap_socket(self, raw, server_hostname, do_handshake_on_connect):
+            return tls_socket
+
+    connection = fetch_module._PinnedHTTPSConnection(
+        "news.example",
+        443,
+        "93.184.216.34",
+        timeout=2.0,
+        context=FakeTLSContext(),
+    )
+    connection._fetch_deadline = 123.0
+
+    connection.connect()
+
+    assert calls == [(("93.184.216.34", 443), 0.25)]
+    assert tls_socket.timeouts == [0.25]
+    assert tls_socket.handshakes == 1
+    connection.close()
+
+
 def test_watchdog_shutdowns_the_active_socket():
     connection = FakeConnection(FakeResponse(200))
     expired = threading.Event()
