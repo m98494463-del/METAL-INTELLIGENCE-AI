@@ -182,7 +182,6 @@ def test_dns_answer_with_any_private_ip_is_rejected(monkeypatch):
     assert [call[1] for call in resolver.calls] == ["A", "AAAA"]
 
 
-
 def test_dns_rebinding_after_validation_cannot_change_pinned_connection(monkeypatch):
     class RebindingResolver:
         def __init__(self):
