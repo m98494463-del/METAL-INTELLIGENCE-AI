@@ -18,7 +18,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_constraint(
-        "ck_sources_url_http_scheme",
+        "url_http_scheme",
         "sources",
         type_="check",
     )
