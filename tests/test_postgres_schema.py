@@ -249,7 +249,6 @@ def test_worker_processes_and_deduplicates_direct_html_on_postgres():
         engine.dispose()
 
 
-
 @pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
     reason="TEST_DATABASE_URL فقط در اجرای یکپارچگی PostgreSQL تنظیم می‌شود",
@@ -262,9 +261,7 @@ def test_postgres_stale_worker_cannot_write_article_after_reclaim():
     fetch_started = Event()
     release_fetch = Event()
     now = datetime.now(UTC)
-    html = (
-        Path(__file__).parent / "fixtures" / "html" / "english_article.html"
-    ).read_bytes()
+    html = (Path(__file__).parent / "fixtures" / "html" / "english_article.html").read_bytes()
 
     try:
         with Session(engine) as session:
@@ -318,9 +315,7 @@ def test_postgres_stale_worker_cannot_write_article_after_reclaim():
 
             # Simulate the lease being reclaimed by a newer attempt on another connection.
             with Session(engine) as session:
-                reclaimed = session.scalar(
-                    select(IngestionJob).where(IngestionJob.id == job_id)
-                )
+                reclaimed = session.scalar(select(IngestionJob).where(IngestionJob.id == job_id))
                 assert reclaimed is not None
                 assert reclaimed.attempts == 1
                 reclaimed.attempts = 2
@@ -346,21 +341,14 @@ def test_postgres_stale_worker_cannot_write_article_after_reclaim():
     finally:
         release_fetch.set()
         with Session(engine) as session:
-            source_id_query = (
-                select(Source.id).where(Source.url == source_url).scalar_subquery()
-            )
+            source_id_query = select(Source.id).where(Source.url == source_url).scalar_subquery()
             session.execute(
-                IngestionJob.__table__.delete().where(
-                    IngestionJob.source_id == source_id_query
-                )
+                IngestionJob.__table__.delete().where(IngestionJob.source_id == source_id_query)
             )
-            session.execute(
-                Article.__table__.delete().where(Article.source_id == source_id_query)
-            )
+            session.execute(Article.__table__.delete().where(Article.source_id == source_id_query))
             session.execute(Source.__table__.delete().where(Source.url == source_url))
             session.commit()
         engine.dispose()
-
 
 @pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
@@ -417,9 +405,7 @@ def test_postgres_skip_locked_claims_an_unlocked_job_without_waiting():
         locked_session = Session(engine)
         locked_transaction = locked_session.begin()
         locked_row = locked_session.scalar(
-            select(IngestionJob)
-            .where(IngestionJob.id == first_job_id)
-            .with_for_update()
+            select(IngestionJob).where(IngestionJob.id == first_job_id).with_for_update()
         )
         assert locked_row is not None
 
