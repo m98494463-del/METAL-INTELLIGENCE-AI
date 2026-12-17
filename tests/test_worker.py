@@ -501,7 +501,10 @@ def test_heartbeat_renews_only_the_current_fenced_attempt():
             job = session.get(IngestionJob, job_id)
             assert job is not None
             assert job.lease_expires_at is not None
-            assert job.lease_expires_at > now + timedelta(seconds=20)
+            renewed_until = job.lease_expires_at
+            if renewed_until.tzinfo is None:
+                renewed_until = renewed_until.replace(tzinfo=UTC)
+            assert renewed_until > now + timedelta(seconds=20)
 
             # A reclaimed attempt is fenced out from refreshing the newer lease.
             job.attempts = 2
