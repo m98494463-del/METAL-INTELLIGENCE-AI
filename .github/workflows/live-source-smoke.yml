@@ -1,0 +1,39 @@
+name: Live source smoke test
+
+on:
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  live-source-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: دریافت کد
+        uses: actions/checkout@v4
+      - name: آماده‌سازی Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: نصب وابستگی‌های قفل‌شده
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install uv==0.13.17
+          uv sync --locked --extra dev
+      - name: اجرای آزمون زنده فقط‌خواندنی
+        run: |
+          uv run --locked python scripts/live_source_smoke.py \
+            --output artifacts/live-source-smoke.json
+      - name: بارگذاری گزارش metadata-only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-source-smoke-report
+          path: artifacts/live-source-smoke.json
+          if-no-files-found: warn
+          retention-days: 7
