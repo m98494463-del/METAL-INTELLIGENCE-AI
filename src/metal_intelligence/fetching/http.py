@@ -424,16 +424,13 @@ def fetch_url(
     عوض کند. هر redirect نیز همین روند را تکرار می‌کند. مهلت کلی شامل
     TCP/TLS، دریافت headerها و خواندن body است.
     """
-    try:
-        finite_timeout = math.isfinite(timeout)
-    except OverflowError:
-        finite_timeout = False
-    if (
-        isinstance(timeout, bool)
-        or not isinstance(timeout, (int, float))
-        or not finite_timeout
-        or timeout <= 0
-    ):
+    finite_timeout = False
+    if isinstance(timeout, (int, float)) and not isinstance(timeout, bool):
+        try:
+            finite_timeout = math.isfinite(timeout)
+        except OverflowError:
+            pass
+    if not finite_timeout or timeout <= 0:
         raise ValueError("timeout must be a finite number greater than zero.")
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
         raise ValueError("max_bytes must be a positive integer.")
