@@ -642,7 +642,19 @@ def test_worker_job_timeout_stops_before_article_persistence(monkeypatch):
     monkeypatch.setattr(worker_runner, "time", FakeClock())
     try:
         with factory() as session:
-            session.add(Source(name="Job timeout", url=url))
+            source = Source(name="Job timeout", url=url)
+            session.add(source)
+            session.flush()
+            session.add(
+                IngestionJob(
+                    source_id=source.id,
+                    scheduled_for=now,
+                    status="pending",
+                    attempts=0,
+                    max_attempts=3,
+                    available_at=now,
+                )
+            )
             session.commit()
 
         def slow_fetch(requested_url: str) -> FetchResponse:
