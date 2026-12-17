@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from metal_intelligence.fetching import FetchResponse
 from metal_intelligence.models import Article, IngestionJob, Source
 from metal_intelligence.worker import run_next_job, run_worker_cycle
-from metal_intelligence.worker.runner import _LeaseHeartbeat, _claim_next_job
+from metal_intelligence.worker.runner import _claim_next_job, _LeaseHeartbeat
 
 
 @pytest.mark.skipif(
