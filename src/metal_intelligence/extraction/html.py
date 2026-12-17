@@ -64,7 +64,6 @@ def _parse_source_datetime(value: object) -> datetime | None:
     return parsed
 
 
-
 class _PublicationDateParser(HTMLParser):
     """فقط metadata تاریخ انتشار را می‌خواند؛ HTML را اجرا یا از آن شبکه دریافت نمی‌کند."""
 
@@ -90,11 +89,15 @@ class _PublicationDateParser(HTMLParser):
             self._article_depth += 1
         if tag.lower() == "meta":
             key = (
-                attributes.get("property")
-                or attributes.get("name")
-                or attributes.get("itemprop")
-                or ""
-            ).strip().lower()
+                (
+                    attributes.get("property")
+                    or attributes.get("name")
+                    or attributes.get("itemprop")
+                    or ""
+                )
+                .strip()
+                .lower()
+            )
             value = attributes.get("content")
             if key in self._DATE_META_KEYS and value:
                 self._meta_dates.append(value.strip())
