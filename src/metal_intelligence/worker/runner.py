@@ -166,6 +166,45 @@ def _claim_next_job(
         return job.id, job.source_id, job.attempts, job.max_attempts
 
 
+def _finalize_claimed_job(
+    session_factory: sessionmaker[Session],
+    job_id: UUID,
+    attempt: int,
+    *,
+    status: str,
+    current: datetime,
+    last_error_type: str | None = None,
+    available_at: datetime | None = None,
+) -> bool:
+    """Finalize only the exact attempt that still owns the Job lease.
+
+    The attempt counter is a fencing token: if another Worker reclaimed an expired
+    lease, a late result from the older attempt must not overwrite the newer state.
+    """
+    values = {
+        "status": status,
+        "lease_expires_at": None,
+        "finished_at": current if status in {"succeeded", "failed"} else None,
+        "last_error_type": last_error_type,
+        "updated_at": current,
+    }
+    if available_at is not None:
+        values["available_at"] = available_at
+
+    with session_factory() as session:
+        result = session.execute(
+            update(IngestionJob)
+            .where(
+                IngestionJob.id == job_id,
+                IngestionJob.status == "running",
+                IngestionJob.attempts == attempt,
+            )
+            .values(**values)
+        )
+        session.commit()
+        return result.rowcount == 1
+
+
 def _is_html_response(response: FetchResponse) -> bool:
     media_type = next(
         (
@@ -392,34 +431,40 @@ def run_next_job(
             status = "pending"
             delay = min(retry_base_seconds * (2 ** (attempt - 1)), retry_max_seconds)
 
-        with session_factory() as session:
-            job = session.get(IngestionJob, job_id)
-            if job is not None:
-                job.status = status
-                job.available_at = current + timedelta(seconds=delay)
-                job.lease_expires_at = None
-                job.finished_at = current if status == "failed" else None
-                job.last_error_type = type(exc).__name__[:100]
-                session.commit()
+        finalized = _finalize_claimed_job(
+            session_factory,
+            job_id,
+            attempt,
+            status=status,
+            current=current,
+            available_at=current + timedelta(seconds=delay),
+            last_error_type=type(exc).__name__[:100],
+        )
+        if not finalized:
+            return JobRunResult(
+                status="lease_lost",
+                job_id=job_id,
+                source_id=source_id,
+            )
         return JobRunResult(
             status="retry" if status == "pending" else "failed",
             job_id=job_id,
             source_id=source_id,
         )
 
-    with session_factory() as session:
-        job = session.get(IngestionJob, job_id)
-        if job is not None:
-            job.status = "succeeded"
-            job.lease_expires_at = None
-            job.finished_at = current
-            job.last_error_type = None
-            session.commit()
-    return JobRunResult(
+    finalized = _finalize_claimed_job(
+        session_factory,
+        job_id,
+        attempt,
         status="succeeded",
+        current=current,
+        last_error_type=None,
+    )
+    return JobRunResult(
+        status="succeeded" if finalized else "lease_lost",
         job_id=job_id,
         source_id=source_id,
-        extracted_articles=extracted_count,
+        extracted_articles=extracted_count if finalized else 0,
     )
 
 

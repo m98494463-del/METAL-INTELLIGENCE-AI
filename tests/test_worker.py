@@ -366,3 +366,96 @@ def test_redirected_direct_article_retains_configured_original_url():
             assert article.original_url != final_url
     finally:
         engine.dispose()
+
+def _seed_pending_job(factory, source_url: str, now: datetime) -> None:
+    with factory() as session:
+        source = Source(name="Lease fencing source", url=source_url)
+        session.add(source)
+        session.flush()
+        session.add(
+            IngestionJob(
+                source_id=source.id,
+                scheduled_for=now,
+                status="pending",
+                attempts=0,
+                max_attempts=3,
+                available_at=now,
+            )
+        )
+        session.commit()
+
+
+def _simulate_job_reclaim(factory, now: datetime) -> None:
+    with factory() as session:
+        job = session.scalar(select(IngestionJob))
+        assert job is not None
+        assert job.attempts == 1
+        job.status = "running"
+        job.attempts = 2
+        job.lease_expires_at = now + timedelta(minutes=10)
+        job.last_error_type = None
+        session.commit()
+
+
+def test_stale_worker_success_cannot_finalize_a_reclaimed_job():
+    engine, factory = _session_factory()
+    url = "https://news.example/direct/stale-success"
+    now = datetime(2025, 3, 20, 10, 7, tzinfo=UTC)
+    try:
+        _seed_pending_job(factory, url, now)
+
+        def fetch_after_reclaim(requested_url: str) -> FetchResponse:
+            assert requested_url == url
+            _simulate_job_reclaim(factory, now)
+            return _html_response(url, "english_article.html")
+
+        result = run_next_job(
+            factory,
+            fetcher=fetch_after_reclaim,
+            now=now,
+            lease_seconds=1,
+        )
+        assert result.status == "lease_lost"
+        with factory() as session:
+            job = session.scalar(select(IngestionJob))
+            article = session.scalar(select(Article).where(Article.original_url == url))
+            assert job is not None
+            assert job.status == "running"
+            assert job.attempts == 2
+            assert job.lease_expires_at == now + timedelta(minutes=10)
+            assert job.last_error_type is None
+            assert article is not None
+            assert article.processing_status == "extracted"
+    finally:
+        engine.dispose()
+
+
+def test_stale_worker_failure_cannot_schedule_retry_over_newer_attempt():
+    engine, factory = _session_factory()
+    url = "https://news.example/direct/stale-failure"
+    now = datetime(2025, 3, 20, 10, 7, tzinfo=UTC)
+    try:
+        _seed_pending_job(factory, url, now)
+
+        def fail_after_reclaim(requested_url: str) -> FetchResponse:
+            assert requested_url == url
+            _simulate_job_reclaim(factory, now)
+            raise RuntimeError("private response detail must not be persisted")
+
+        result = run_next_job(
+            factory,
+            fetcher=fail_after_reclaim,
+            now=now,
+            lease_seconds=1,
+        )
+        assert result.status == "lease_lost"
+        with factory() as session:
+            job = session.scalar(select(IngestionJob))
+            assert job is not None
+            assert job.status == "running"
+            assert job.attempts == 2
+            assert job.lease_expires_at == now + timedelta(minutes=10)
+            assert job.last_error_type is None
+            assert session.scalar(select(Article)) is None
+    finally:
+        engine.dispose()
