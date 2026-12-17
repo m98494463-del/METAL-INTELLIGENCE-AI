@@ -26,7 +26,7 @@ SOURCES = (
     {
         "name": "PoolNews Mining Atom (Persian)",
         "kind": "atom",
-        "url": "https://poollnews.ir/category/صنعت-و-تجارت/معدن/feed/atom/",
+        "url": "https://poollnews.ir/?feed=atom",
     },
     {
         "name": "PoolNews direct article (Persian)",
@@ -91,11 +91,7 @@ def run_source(source: dict[str, str]) -> dict[str, Any]:
         report["source_fetch_ms"] = _elapsed_ms(source_fetch_started)
         report["http_status"] = response.status_code
         report["content_type"] = next(
-            (
-                value
-                for key, value in response.headers.items()
-                if key.lower() == "content-type"
-            ),
+            (value for key, value in response.headers.items() if key.lower() == "content-type"),
             None,
         )
 
