@@ -1,7 +1,7 @@
 """آزمون استخراج HTML با نمونه‌های آفلاین فارسی و انگلیسی."""
 
 import hashlib
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -32,7 +32,14 @@ def test_extracts_persian_article_and_does_not_trust_canonical():
     assert "مدیریت باطله" in extracted.text
     assert "تبلیغات" not in extracted.text
     assert "این متن نباید استخراج شود" not in extracted.text
-    assert extracted.published_at is None or extracted.published_at.utcoffset() is not None
+    assert extracted.published_at == datetime(
+        2025,
+        3,
+        18,
+        10,
+        15,
+        tzinfo=timezone(timedelta(hours=3, minutes=30)),
+    )
     assert extracted.content_hash == hashlib.sha256(extracted.text.encode("utf-8")).hexdigest()
 
     article = Article(
@@ -102,7 +109,7 @@ def test_missing_timezone_does_not_create_publication_date():
     assert _parse_source_datetime(datetime(2025, 3, 18, 10, 15)) is None
     parsed = _parse_source_datetime("2025-03-18T10:15:00+03:30")
     assert parsed is not None
-    assert parsed.utcoffset() == datetime(2000, 1, 1, tzinfo=UTC).utcoffset()
+    assert parsed.utcoffset() == timedelta(hours=3, minutes=30)
 
 
 def test_extract_rejects_non_success_response():
