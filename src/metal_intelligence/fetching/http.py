@@ -223,9 +223,7 @@ def _resolve_public_addresses(host: str, port: int, timeout: float = 5.0):
                     try:
                         resolved_address = ipaddress.ip_address(record.address)
                     except ValueError as exc:
-                        raise UnsafeTargetError(
-                            "Resolver returned an invalid IP address."
-                        ) from exc
+                        raise UnsafeTargetError("Resolver returned an invalid IP address.") from exc
                     resolved.append(resolved_address)
 
         return _validated_public_addresses(resolved)
@@ -434,11 +432,7 @@ def fetch_url(
         raise ValueError("timeout must be a finite number greater than zero.")
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
         raise ValueError("max_bytes must be a positive integer.")
-    if (
-        isinstance(max_redirects, bool)
-        or not isinstance(max_redirects, int)
-        or max_redirects < 0
-    ):
+    if isinstance(max_redirects, bool) or not isinstance(max_redirects, int) or max_redirects < 0:
         raise ValueError("max_redirects must be a non-negative integer.")
     if (
         not isinstance(user_agent, str)
