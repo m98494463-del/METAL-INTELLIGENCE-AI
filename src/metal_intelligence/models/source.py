@@ -10,7 +10,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from metal_intelligence.db.base import Base
 
-
 SOURCE_CONFIG_TYPE = JSON().with_variant(JSONB(), "postgresql")
 
 

@@ -26,6 +26,7 @@ def test_settings_load_prefixed_environment_variables(monkeypatch):
         get_settings.cache_clear()
 
 
-def test_settings_require_database_url():
+def test_settings_require_database_url(monkeypatch):
+    monkeypatch.delenv("METAL_AI_DATABASE_URL", raising=False)
     with pytest.raises(ValidationError, match="database_url"):
         Settings(_env_file=None)
