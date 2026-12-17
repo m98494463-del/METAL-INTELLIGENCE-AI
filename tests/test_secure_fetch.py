@@ -31,7 +31,7 @@ class FakeResponse:
         if size < 0:
             size = len(self._body) - self._position
         end = min(self._position + size, len(self._body))
-        chunk = self._body[self._position:end]
+        chunk = self._body[self._position : end]
         self._position = end
         return chunk
 
@@ -174,9 +174,7 @@ def test_dns_timeout_is_bounded(monkeypatch):
 
 
 def test_redirect_to_private_destination_is_rejected(monkeypatch):
-    first_connection = FakeConnection(
-        FakeResponse(302, {"Location": "http://127.0.0.1/private"})
-    )
+    first_connection = FakeConnection(FakeResponse(302, {"Location": "http://127.0.0.1/private"}))
     created = []
     monkeypatch.setattr(
         fetch_module,
@@ -259,9 +257,7 @@ def test_redirect_limit_is_enforced(monkeypatch):
 
 
 def test_response_larger_than_limit_is_rejected(monkeypatch):
-    connection = FakeConnection(
-        FakeResponse(200, {"Content-Length": "6"}, b"123456")
-    )
+    connection = FakeConnection(FakeResponse(200, {"Content-Length": "6"}, b"123456"))
     monkeypatch.setattr(
         fetch_module,
         "_resolve_public_addresses",
@@ -295,9 +291,7 @@ def test_streamed_body_is_limited_even_without_content_length(monkeypatch):
 
 
 def test_compressed_response_is_rejected(monkeypatch):
-    connection = FakeConnection(
-        FakeResponse(200, {"Content-Encoding": "gzip"}, b"compressed")
-    )
+    connection = FakeConnection(FakeResponse(200, {"Content-Encoding": "gzip"}, b"compressed"))
     monkeypatch.setattr(
         fetch_module,
         "_resolve_public_addresses",
