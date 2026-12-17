@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: metal_ai
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: metal_intelligence
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U metal_ai -d metal_intelligence"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      METAL_AI_ENVIRONMENT: test
+      METAL_AI_DATABASE_URL: postgresql+psycopg://metal_ai:ci-only-password@localhost:5432/metal_intelligence
+      TEST_DATABASE_URL: postgresql+psycopg://metal_ai:ci-only-password@localhost:5432/metal_intelligence
+    steps:
+      - name: دریافت کد
+        uses: actions/checkout@v4
+      - name: آماده‌سازی Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: نصب وابستگی‌ها
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: بررسی قالب و خطاهای ایستا
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: اجرای Migrationها
+        run: alembic upgrade head
+      - name: اجرای تست‌ها
+        run: pytest -q
