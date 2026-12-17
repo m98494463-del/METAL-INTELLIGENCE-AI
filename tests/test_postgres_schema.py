@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from metal_intelligence.fetching import FetchResponse
 from metal_intelligence.models import Article, IngestionJob, Source
 from metal_intelligence.worker import run_next_job, run_worker_cycle
-from metal_intelligence.worker.runner import _LeaseHeartbeat
+from metal_intelligence.worker.runner import _LeaseHeartbeat, _claim_next_job
 
 
 @pytest.mark.skipif(
@@ -250,11 +250,12 @@ def test_worker_processes_and_deduplicates_direct_html_on_postgres():
         engine.dispose()
 
 
+@pytest.mark.parametrize("_repeat", range(3))
 @pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
     reason="TEST_DATABASE_URL فقط در اجرای یکپارچگی PostgreSQL تنظیم می‌شود",
 )
-def test_postgres_stale_worker_cannot_write_article_after_reclaim():
+def test_postgres_stale_worker_cannot_write_article_after_reclaim(_repeat: int):
     """یک Worker قدیمی نباید Article بنویسد یا Job تلاش جدید را finalize کند."""
     engine = create_engine(os.environ["TEST_DATABASE_URL"], pool_pre_ping=True)
     source_url = f"https://example.com/fenced/{uuid4()}.html"
@@ -314,14 +315,22 @@ def test_postgres_stale_worker_cannot_write_article_after_reclaim():
             )
             assert second_worker.status == "idle"
 
-            # Simulate the lease being reclaimed by a newer attempt on another connection.
+            # Expire the original lease, then reclaim it through the production claim path.
             with Session(engine) as session:
                 reclaimed = session.scalar(select(IngestionJob).where(IngestionJob.id == job_id))
                 assert reclaimed is not None
                 assert reclaimed.attempts == 1
-                reclaimed.attempts = 2
-                reclaimed.lease_expires_at = now + timedelta(minutes=5)
+                reclaimed.lease_expires_at = now - timedelta(seconds=1)
                 session.commit()
+
+            new_claim = _claim_next_job(
+                factory,
+                now + timedelta(seconds=1),
+                lease_seconds=60,
+            )
+            assert new_claim is not None
+            assert new_claim[0] == job_id
+            assert new_claim[2] == 2
 
             release_fetch.set()
             stale_result = first_worker.result(timeout=10)
@@ -406,11 +415,12 @@ def test_postgres_heartbeat_renews_lease_through_an_independent_session():
         engine.dispose()
 
 
+@pytest.mark.parametrize("_repeat", range(3))
 @pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
     reason="TEST_DATABASE_URL فقط در اجرای یکپارچگی PostgreSQL تنظیم می‌شود",
 )
-def test_postgres_skip_locked_claims_an_unlocked_job_without_waiting():
+def test_postgres_skip_locked_claims_an_unlocked_job_without_waiting(_repeat: int):
     """قفل ردیف قدیمی باید با SKIP LOCKED رد شود و Job بعدی قابل claim بماند."""
     engine = create_engine(os.environ["TEST_DATABASE_URL"], pool_pre_ping=True)
     first_url = f"https://example.com/locked/{uuid4()}.html"
