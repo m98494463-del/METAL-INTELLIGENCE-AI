@@ -3,8 +3,8 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from threading import Event
 from pathlib import Path
+from threading import Event
 from uuid import uuid4
 
 import pytest
@@ -451,7 +451,9 @@ def test_postgres_skip_locked_claims_an_unlocked_job_without_waiting():
                 locked_transaction = None
                 locked_session = None
                 worker.result(timeout=10)
-                raise AssertionError("claim waited on the locked row instead of using SKIP LOCKED")
+                raise AssertionError(
+                    "claim waited on the locked row instead of using SKIP LOCKED"
+                ) from None
 
         assert fetch_started.is_set()
         assert result.status == "succeeded"
@@ -486,6 +488,8 @@ def test_postgres_skip_locked_claims_an_unlocked_job_without_waiting():
             session.execute(
                 Article.__table__.delete().where(Article.source_id.in_(source_ids))
             )
-            session.execute(Source.__table__.delete().where(Source.url.in_([first_url, second_url])))
+            session.execute(
+                Source.__table__.delete().where(Source.url.in_([first_url, second_url]))
+            )
             session.commit()
         engine.dispose()
