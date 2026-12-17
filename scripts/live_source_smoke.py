@@ -39,10 +39,6 @@ SOURCES = (
 )
 
 
-class SmokeSourceError(RuntimeError):
-    """A public source failed its live smoke test."""
-
-
 def _elapsed_ms(started: float) -> int:
     return round((time.perf_counter() - started) * 1000)
 
@@ -99,11 +95,13 @@ def run_source(source: dict[str, str]) -> dict[str, Any]:
 
         if source["kind"] == "html":
             sample, error_type = _extract_response(response)
+            sample["sample_fetch_ms"] = source_fetch_ms
             report["sample_article"] = sample
             report["sample_articles_attempted"] = 1
             if error_type is not None:
-                raise SmokeSourceError(error_type)
-            report["success"] = True
+                report["last_error_type"] = error_type
+            else:
+                report["success"] = True
             return report
 
         parse_started = time.perf_counter()
@@ -112,7 +110,8 @@ def run_source(source: dict[str, str]) -> dict[str, Any]:
         report["feed_version"] = feed.version
         report["feed_entries"] = len(feed.entries)
         if not feed.entries:
-            raise SmokeSourceError("FeedHasNoValidEntries")
+            report["last_error_type"] = "FeedHasNoValidEntries"
+            return report
 
         for entry in feed.entries[:MAX_FEED_ARTICLE_ATTEMPTS]:
             sample, error_type = _extract_sample(entry.url)
@@ -124,16 +123,14 @@ def run_source(source: dict[str, str]) -> dict[str, Any]:
             report["article_errors"].append(error_type)
 
         if not report["success"]:
-            raise SmokeSourceError(
-                report["article_errors"][-1] if report["article_errors"] else "ArticleExtractionFailed"
+            report["last_error_type"] = (
+                report["article_errors"][-1]
+                if report["article_errors"]
+                else "ArticleExtractionFailed"
             )
     except Exception as exc:  # noqa: BLE001 - do not write exception messages or response bodies.
         report["last_error_type"] = type(exc).__name__[:100]
-        if isinstance(exc, SmokeSourceError) and str(exc) in {
-            "FeedHasNoValidEntries",
-            "ArticleExtractionFailed",
-        }:
-            report["last_error_type"] = str(exc)
+        report["http_status"] = getattr(exc, "status_code", None)
     finally:
         report["total_ms"] = _elapsed_ms(total_started)
 
