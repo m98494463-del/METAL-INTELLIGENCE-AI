@@ -24,7 +24,7 @@ SOURCES = (
         "url": "https://poollnews.ir/category/صنعت-و-تجارت/معدن/feed/",
     },
     {
-        "name": "PLOS ONE Materials Science Atom (English)",
+        "name": "PLOS ONE Atom (English; multidisciplinary science)",
         "kind": "atom",
         "url": "https://journals.plos.org/plosone/feed/atom",
     },
