@@ -423,7 +423,11 @@ def test_stale_worker_success_cannot_finalize_a_reclaimed_job():
             assert job is not None
             assert job.status == "running"
             assert job.attempts == 2
-            assert job.lease_expires_at == now + timedelta(minutes=10)
+            lease_expires_at = job.lease_expires_at
+            if lease_expires_at is not None and lease_expires_at.tzinfo is None:
+                # SQLite drops timezone metadata for DateTime(timezone=True) values.
+                lease_expires_at = lease_expires_at.replace(tzinfo=UTC)
+            assert lease_expires_at == now + timedelta(minutes=10)
             assert job.last_error_type is None
             assert article is not None
             assert article.processing_status == "extracted"
@@ -455,7 +459,11 @@ def test_stale_worker_failure_cannot_schedule_retry_over_newer_attempt():
             assert job is not None
             assert job.status == "running"
             assert job.attempts == 2
-            assert job.lease_expires_at == now + timedelta(minutes=10)
+            lease_expires_at = job.lease_expires_at
+            if lease_expires_at is not None and lease_expires_at.tzinfo is None:
+                # SQLite drops timezone metadata for DateTime(timezone=True) values.
+                lease_expires_at = lease_expires_at.replace(tzinfo=UTC)
+            assert lease_expires_at == now + timedelta(minutes=10)
             assert job.last_error_type is None
             assert session.scalar(select(Article)) is None
     finally:
