@@ -80,4 +80,8 @@ def normalize_source_url(value: str) -> str:
     # Fragments are not sent to servers and must not create duplicate sources.
     path = quote(parts.path or "/", safe="/%:@!$&'()*+,;=-._~")
     query = quote(parts.query, safe="/?@!$&'()*+,;=:-._~%")
-    return urlunsplit((scheme, netloc, path, query, ""))
+    normalized = urlunsplit((scheme, netloc, path, query, ""))
+    # حروف غیراسکی (مثلاً فارسی) پس از percent-encoding طول بیشتری دارند.
+    if len(normalized) > 2048:
+        raise ValueError("Normalized source URL exceeds 2048 characters.")
+    return normalized
