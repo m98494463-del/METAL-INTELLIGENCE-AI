@@ -1,8 +1,8 @@
-"""Worker پایدار با lease، قفل ردیفی، retry نمایی و استخراج فقط از fetch_url."""
-
 from __future__ import annotations
 
 import re
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -12,7 +12,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from metal_intelligence.extraction import extract_html
+from metal_intelligence.extraction import ExtractedHTML, extract_html
 from metal_intelligence.feeds import FeedEntry, parse_feed
 from metal_intelligence.fetching import FetchResponse, fetch_url
 from metal_intelligence.models import Article, IngestionJob, Source
@@ -22,12 +22,16 @@ DEFAULT_POLL_INTERVAL_MINUTES = 15
 DEFAULT_JOB_LEASE_SECONDS = 1800
 DEFAULT_RETRY_BASE_SECONDS = 30
 DEFAULT_RETRY_MAX_SECONDS = 3600
-ARTICLE_PROCESSING_LEASE_SECONDS = 300
+DEFAULT_FETCH_TIMEOUT_SECONDS = 15
 _MAX_ARTICLE_TITLE_CHARS = 1000
 
 
 class SourceProcessingError(RuntimeError):
     """حداقل یک صفحهٔ مقاله در این نوبت با موفقیت استخراج نشد."""
+
+
+class _LeaseLostError(RuntimeError):
+    """Worker دیگر مالک lease نیست و نباید اثر جانبی جدیدی ثبت کند."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +52,15 @@ class WorkerCycleResult:
     succeeded: int
     retried: int
     failed: int
+
+
+@dataclass(frozen=True, slots=True)
+class _ArticleOutcome:
+    """نتیجهٔ استخراج که تا اعتبارسنجی مالکیت Job در حافظه می‌ماند."""
+
+    entry: FeedEntry
+    extracted: ExtractedHTML | None
+    error_type: str | None = None
 
 
 Fetcher = Callable[[str], FetchResponse]
@@ -158,51 +171,102 @@ def _claim_next_job(
             session.commit()
             return None
 
+        # Claim, fencing-token increment, and lease assignment share this transaction.
         job.status = "running"
         job.attempts += 1
         job.lease_expires_at = current + timedelta(seconds=lease_seconds)
         job.last_error_type = None
+        job.finished_at = None
         session.commit()
         return job.id, job.source_id, job.attempts, job.max_attempts
 
 
-def _finalize_claimed_job(
-    session_factory: sessionmaker[Session],
-    job_id: UUID,
-    attempt: int,
-    *,
-    status: str,
-    current: datetime,
-    last_error_type: str | None = None,
-    available_at: datetime | None = None,
-) -> bool:
-    """Finalize only the exact attempt that still owns the Job lease.
+class _LeaseHeartbeat:
+    """تمدید lease با session مستقل و شرط fencing؛ خطا به معنی از دست‌رفتن مالکیت است."""
 
-    The attempt counter is a fencing token: if another Worker reclaimed an expired
-    lease, a late result from the older attempt must not overwrite the newer state.
-    """
-    values = {
-        "status": status,
-        "lease_expires_at": None,
-        "finished_at": current if status in {"succeeded", "failed"} else None,
-        "last_error_type": last_error_type,
-        "updated_at": current,
-    }
-    if available_at is not None:
-        values["available_at"] = available_at
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        job_id: UUID,
+        attempt: int,
+        started_at: datetime,
+        lease_seconds: int,
+    ) -> None:
+        self._session_factory = session_factory
+        self._job_id = job_id
+        self._attempt = attempt
+        self._started_at = _utc_now(started_at)
+        self._started_monotonic = time.monotonic()
+        self._lease_seconds = lease_seconds
+        self._interval = max(0.05, lease_seconds / 3)
+        self._stop_event = threading.Event()
+        self.lost_event = threading.Event()
+        self._thread: threading.Thread | None = None
 
-    with session_factory() as session:
-        result = session.execute(
-            update(IngestionJob)
-            .where(
-                IngestionJob.id == job_id,
-                IngestionJob.status == "running",
-                IngestionJob.attempts == attempt,
-            )
-            .values(**values)
+    def current_time(self) -> datetime:
+        elapsed = max(0.0, time.monotonic() - self._started_monotonic)
+        return self._started_at + timedelta(seconds=elapsed)
+
+    def renew_once(self) -> bool:
+        """تمدید یک‌باره؛ در تست‌ها نیز می‌توان آن را بدون زمان‌بندی thread سنجید."""
+        if self.lost_event.is_set():
+            return False
+        current = self.current_time()
+        try:
+            with self._session_factory() as session:
+                result = session.execute(
+                    update(IngestionJob)
+                    .where(
+                        IngestionJob.id == self._job_id,
+                        IngestionJob.status == "running",
+                        IngestionJob.attempts == self._attempt,
+                        IngestionJob.lease_expires_at > current,
+                    )
+                    .values(
+                        lease_expires_at=current + timedelta(seconds=self._lease_seconds),
+                        updated_at=current,
+                    )
+                )
+                session.commit()
+                renewed = result.rowcount == 1
+        except Exception:
+            self.lost_event.set()
+            return False
+        if not renewed:
+            self.lost_event.set()
+        return renewed
+
+    def _run(self) -> None:
+        while not self._stop_event.wait(self._interval):
+            if not self.renew_once():
+                return
+
+    def start(self) -> None:
+        bind = self._session_factory.kw.get("bind")
+        # SQLite in-memory engines commonly allocate one isolated database per thread.
+        # Production PostgreSQL and file-backed databases use the independent heartbeat.
+        is_memory_sqlite = (
+            bind is not None
+            and bind.dialect.name == "sqlite"
+            and bind.url.database in (None, "", ":memory:")
         )
-        session.commit()
-        return result.rowcount == 1
+        if is_memory_sqlite:
+            return
+        self._thread = threading.Thread(
+            target=self._run,
+            name=f"job-lease-{self._job_id}",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def check(self) -> None:
+        if self.lost_event.is_set():
+            raise _LeaseLostError("Job lease is no longer owned by this attempt")
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=max(1.0, self._interval * 2))
 
 
 def _is_html_response(response: FetchResponse) -> bool:
@@ -239,125 +303,45 @@ def _is_html_response(response: FetchResponse) -> bool:
     return prefix.lower().startswith((b"<!doctype html", b"<html", b"<article", b"<main"))
 
 
-def _get_or_create_article(
+def _fetch_response(url: str, fetcher: Fetcher | None) -> FetchResponse:
+    """دریافت واقعی را با timeout صریح محدود می‌کند؛ fetcher تزریقی برای تست است."""
+    if fetcher is None:
+        return fetch_url(url, timeout=DEFAULT_FETCH_TIMEOUT_SECONDS)
+    return fetcher(url)
+
+
+def _article_is_extracted(
     session_factory: sessionmaker[Session],
     source_id: UUID,
-    entry: FeedEntry,
-) -> tuple[UUID, bool]:
-    """رکورد را با قید یکتایی DB ایجاد/بازیابی می‌کند؛ خلاصه Feed وارد content نمی‌شود."""
+    original_url: str,
+) -> bool:
     with session_factory() as session:
-        article = session.scalar(
-            select(Article).where(
+        article_id = session.scalar(
+            select(Article.id).where(
                 Article.source_id == source_id,
-                Article.original_url == entry.url,
+                Article.original_url == original_url,
+                Article.processing_status == "extracted",
+                Article.content.is_not(None),
             )
         )
-        if article is None:
-            article = Article(
-                source_id=source_id,
-                original_url=entry.url,
-                title=entry.title,
-                published_at=entry.published_at,
-            )
-            session.add(article)
-            try:
-                session.commit()
-            except IntegrityError:
-                # If two workers race, the unique (source_id, original_url) wins.
-                session.rollback()
-                article = session.scalar(
-                    select(Article).where(
-                        Article.source_id == source_id,
-                        Article.original_url == entry.url,
-                    )
-                )
-                if article is None:
-                    raise
-
-        changed = False
-        if article.title is None and entry.title:
-            article.title = entry.title[:_MAX_ARTICLE_TITLE_CHARS]
-            changed = True
-        if article.published_at is None and entry.published_at is not None:
-            article.published_at = entry.published_at
-            changed = True
-
-        if article.content is not None and article.processing_status == "extracted":
-            if changed:
-                session.commit()
-            return article.id, False
-
-        # Do not let overlapping schedule slots re-fetch an article another worker owns.
-        if article.processing_status == "processing":
-            updated_at = article.updated_at
-            if updated_at.tzinfo is None:
-                updated_at = updated_at.replace(tzinfo=UTC)
-            if updated_at > datetime.now(UTC) - timedelta(seconds=ARTICLE_PROCESSING_LEASE_SECONDS):
-                if changed:
-                    session.commit()
-                return article.id, False
-
-        article.processing_status = "processing"
-        session.commit()
-        return article.id, True
-
-
-def _mark_article_failed(session_factory: sessionmaker[Session], article_id: UUID) -> None:
-    with session_factory() as session:
-        article = session.get(Article, article_id)
-        if article is not None and article.content is None:
-            article.processing_status = "failed"
-            session.commit()
-
-
-def _extract_article(
-    session_factory: sessionmaker[Session],
-    source_id: UUID,
-    entry: FeedEntry,
-    fetcher: Fetcher,
-    *,
-    preloaded_response: FetchResponse | None = None,
-) -> bool:
-    article_id, should_extract = _get_or_create_article(session_factory, source_id, entry)
-    if not should_extract:
-        return False
-
-    try:
-        # Direct HTML source bytes were already fetched and validated by the caller.
-        # Feed entry URLs are always fetched separately through the SSRF-safe fetcher.
-        response = preloaded_response or fetcher(entry.url)
-        extracted = extract_html(response)
-    except Exception:
-        _mark_article_failed(session_factory, article_id)
-        raise
-
-    with session_factory() as session:
-        article = session.get(Article, article_id)
-        if article is None:
-            raise SourceProcessingError("Article record disappeared during extraction")
-        article.content = extracted.text
-        if article.title is None and extracted.title:
-            article.title = extracted.title[:_MAX_ARTICLE_TITLE_CHARS]
-        # Feed publication time has priority; page metadata is fallback only.
-        if article.published_at is None and extracted.published_at is not None:
-            article.published_at = extracted.published_at
-        article.processing_status = "extracted"
-        session.commit()
-    return True
+        return article_id is not None
 
 
 def _process_source(
     session_factory: sessionmaker[Session],
     source_id: UUID,
-    fetcher: Fetcher,
-) -> int:
+    fetcher: Fetcher | None,
+    check_lease: Callable[[], None],
+) -> list[_ArticleOutcome]:
+    """شبکه و استخراج را بدون نوشتن Article انجام می‌دهد؛ commit نهایی مالکیت را می‌سنجد."""
     with session_factory() as session:
         source = session.get(Source, source_id)
         if source is None or not source.enabled:
-            return 0
+            return []
         source_url = source.url
 
-    response = fetcher(source_url)
+    check_lease()
+    response = _fetch_response(source_url, fetcher)
     preloaded_response = response if _is_html_response(response) else None
     if preloaded_response is not None:
         entries = (
@@ -371,37 +355,135 @@ def _process_source(
         feed = parse_feed(response.body, response.final_url)
         entries = feed.entries
 
-    extracted_count = 0
-    failures = 0
+    outcomes: list[_ArticleOutcome] = []
     for entry in entries:
+        check_lease()
+        if _article_is_extracted(session_factory, source_id, entry.url):
+            continue
         try:
-            if _extract_article(
-                session_factory,
-                source_id,
-                entry,
-                fetcher,
-                preloaded_response=preloaded_response,
-            ):
-                extracted_count += 1
-        except Exception:
-            # Continue other entries; failed entries remain retryable and are not lost.
-            failures += 1
+            # Direct HTML source bytes were already fetched and validated by the caller.
+            # Feed entry URLs are always fetched separately through the SSRF-safe fetcher.
+            article_response = preloaded_response or _fetch_response(entry.url, fetcher)
+            check_lease()
+            extracted = extract_html(article_response)
+            outcomes.append(_ArticleOutcome(entry=entry, extracted=extracted))
+        except _LeaseLostError:
+            raise
+        except Exception as exc:
+            outcomes.append(
+                _ArticleOutcome(
+                    entry=entry,
+                    extracted=None,
+                    error_type=type(exc).__name__[:100],
+                )
+            )
+    return outcomes
 
-    if failures:
-        raise SourceProcessingError("One or more article pages could not be extracted")
-    return extracted_count
+
+def _commit_job_result(
+    session_factory: sessionmaker[Session],
+    job_id: UUID,
+    attempt: int,
+    *,
+    outcomes: list[_ArticleOutcome],
+    status: str,
+    current: datetime,
+    last_error_type: str | None,
+    available_at: datetime | None = None,
+) -> bool:
+    """Articleها و وضعیت نهایی Job را در یک تراکنش و زیر قفل ردیف Job ثبت می‌کند.
+
+    قفل Job قبل از هر نوشتن Article گرفته می‌شود. در نتیجه reclaim و نوشتن قدیمی
+    ترتیب سریال دارند: یا Worker قدیمی هنوز مالک است و هر دو تغییر با هم commit
+    می‌شوند، یا Worker جدید مالک شده و Worker قدیمی هیچ Articleای نمی‌نویسد.
+    """
+    with session_factory() as session:
+        job = session.scalar(
+            select(IngestionJob)
+            .where(
+                IngestionJob.id == job_id,
+                IngestionJob.status == "running",
+                IngestionJob.attempts == attempt,
+            )
+            .with_for_update()
+        )
+        if job is None or job.lease_expires_at is None or job.lease_expires_at <= current:
+            session.rollback()
+            return False
+
+        for outcome in outcomes:
+            entry = outcome.entry
+            article = session.scalar(
+                select(Article)
+                .where(
+                    Article.source_id == job.source_id,
+                    Article.original_url == entry.url,
+                )
+                .with_for_update()
+            )
+            if article is None:
+                candidate = Article(
+                    source_id=job.source_id,
+                    original_url=entry.url,
+                    title=(entry.title[:_MAX_ARTICLE_TITLE_CHARS] if entry.title else None),
+                    published_at=entry.published_at,
+                )
+                try:
+                    # Another schedule slot may insert the same URL concurrently.
+                    with session.begin_nested():
+                        session.add(candidate)
+                        session.flush()
+                    article = candidate
+                except IntegrityError:
+                    article = session.scalar(
+                        select(Article)
+                        .where(
+                            Article.source_id == job.source_id,
+                            Article.original_url == entry.url,
+                        )
+                        .with_for_update()
+                    )
+                    if article is None:
+                        raise
+
+            if article.title is None and entry.title:
+                article.title = entry.title[:_MAX_ARTICLE_TITLE_CHARS]
+            if article.published_at is None and entry.published_at is not None:
+                article.published_at = entry.published_at
+
+            if outcome.extracted is not None:
+                # An already-extracted row from a concurrent schedule is never overwritten.
+                if article.content is None or article.processing_status != "extracted":
+                    article.content = outcome.extracted.text
+                    if article.title is None and outcome.extracted.title:
+                        article.title = outcome.extracted.title[:_MAX_ARTICLE_TITLE_CHARS]
+                    if article.published_at is None and outcome.extracted.published_at is not None:
+                        article.published_at = outcome.extracted.published_at
+                    article.processing_status = "extracted"
+            elif article.content is None:
+                article.processing_status = "failed"
+
+        job.status = status
+        job.lease_expires_at = None
+        job.finished_at = current if status in {"succeeded", "failed"} else None
+        job.last_error_type = last_error_type
+        job.updated_at = current
+        if available_at is not None:
+            job.available_at = available_at
+        session.commit()
+        return True
 
 
 def run_next_job(
     session_factory: sessionmaker[Session],
     *,
-    fetcher: Fetcher = fetch_url,
+    fetcher: Fetcher | None = None,
     now: datetime | None = None,
     lease_seconds: int = DEFAULT_JOB_LEASE_SECONDS,
     retry_base_seconds: int = DEFAULT_RETRY_BASE_SECONDS,
     retry_max_seconds: int = DEFAULT_RETRY_MAX_SECONDS,
 ) -> JobRunResult:
-    """اجرای یک Job؛ خطاها محدود، backoff نمایی و بدون ذخیره پیام استثنا."""
+    """اجرای یک Job؛ heartbeat مستقل و commit اتمیک Article و Job را تضمین می‌کند."""
     current = _utc_now(now)
     if (
         isinstance(retry_base_seconds, bool)
@@ -421,57 +503,71 @@ def run_next_job(
         return JobRunResult(status="idle")
 
     job_id, source_id, attempt, max_attempts = claimed
-    try:
-        extracted_count = _process_source(session_factory, source_id, fetcher)
-    except Exception as exc:  # noqa: BLE001 - خطای کامل در DB فقط به شکل class ذخیره می‌شود.
-        if attempt >= max_attempts:
-            status = "failed"
-            delay = 0
-        else:
-            status = "pending"
-            delay = min(retry_base_seconds * (2 ** (attempt - 1)), retry_max_seconds)
-
-        finalized = _finalize_claimed_job(
-            session_factory,
-            job_id,
-            attempt,
-            status=status,
-            current=current,
-            available_at=current + timedelta(seconds=delay),
-            last_error_type=type(exc).__name__[:100],
-        )
-        if not finalized:
-            return JobRunResult(
-                status="lease_lost",
-                job_id=job_id,
-                source_id=source_id,
-            )
-        return JobRunResult(
-            status="retry" if status == "pending" else "failed",
-            job_id=job_id,
-            source_id=source_id,
-        )
-
-    finalized = _finalize_claimed_job(
+    heartbeat = _LeaseHeartbeat(
         session_factory,
         job_id,
         attempt,
-        status="succeeded",
-        current=current,
-        last_error_type=None,
+        current,
+        lease_seconds,
     )
+    heartbeat.start()
+    outcomes: list[_ArticleOutcome] = []
+    fatal_error_type: str | None = None
+    try:
+        outcomes = _process_source(session_factory, source_id, fetcher, heartbeat.check)
+    except _LeaseLostError:
+        heartbeat.lost_event.set()
+    except Exception as exc:  # noqa: BLE001 - فقط نام کلاس خطا ذخیره می‌شود.
+        fatal_error_type = type(exc).__name__[:100]
+    finally:
+        heartbeat.stop()
+
+    finished_at = heartbeat.current_time()
+    if heartbeat.lost_event.is_set():
+        return JobRunResult(status="lease_lost", job_id=job_id, source_id=source_id)
+
+    has_article_failures = any(outcome.extracted is None for outcome in outcomes)
+    failed = fatal_error_type is not None or has_article_failures
+    if failed:
+        status = "failed" if attempt >= max_attempts else "pending"
+        delay = 0 if status == "failed" else min(
+            retry_base_seconds * (2 ** (attempt - 1)),
+            retry_max_seconds,
+        )
+        error_type = fatal_error_type or "SourceProcessingError"
+        available_at = finished_at + timedelta(seconds=delay)
+    else:
+        status = "succeeded"
+        error_type = None
+        available_at = None
+
+    finalized = _commit_job_result(
+        session_factory,
+        job_id,
+        attempt,
+        outcomes=outcomes,
+        status=status,
+        current=finished_at,
+        last_error_type=error_type,
+        available_at=available_at,
+    )
+    if not finalized:
+        return JobRunResult(status="lease_lost", job_id=job_id, source_id=source_id)
+
+    result_status = "failed" if status == "failed" else "retry" if status == "pending" else "succeeded"
+    extracted_count = sum(outcome.extracted is not None for outcome in outcomes)
     return JobRunResult(
-        status="succeeded" if finalized else "lease_lost",
+        status=result_status,
         job_id=job_id,
         source_id=source_id,
-        extracted_articles=extracted_count if finalized else 0,
+        extracted_articles=extracted_count,
     )
 
 
 def run_worker_cycle(
     session_factory: sessionmaker[Session],
     *,
-    fetcher: Fetcher = fetch_url,
+    fetcher: Fetcher | None = None,
     now: datetime | None = None,
     poll_interval_minutes: int = DEFAULT_POLL_INTERVAL_MINUTES,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
@@ -515,3 +611,4 @@ def run_worker_cycle(
         retried=retried,
         failed=failed,
     )
+
