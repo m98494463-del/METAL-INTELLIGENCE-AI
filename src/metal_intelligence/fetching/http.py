@@ -468,8 +468,10 @@ def fetch_url(
             finite_timeout = math.isfinite(timeout)
         except OverflowError:
             pass
-    if not finite_timeout or timeout <= 0:
-        raise ValueError("timeout must be a finite number greater than zero.")
+    if not finite_timeout or timeout <= 0 or timeout > threading.TIMEOUT_MAX:
+        raise ValueError(
+            "timeout must be finite, positive, and within the platform timer limit."
+        )
     if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
         raise ValueError("max_bytes must be a positive integer.")
     if isinstance(max_redirects, bool) or not isinstance(max_redirects, int) or max_redirects < 0:
