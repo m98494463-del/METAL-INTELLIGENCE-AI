@@ -84,7 +84,9 @@ def test_duplicate_content_length_headers_are_rejected_on_real_socket(serve):
         + b"Content-Length: 5\\r\\n"
         + b"Connection: close\\r\\n\\r\\nhello"
     )
-    with pytest.raises(FetchError, match="Duplicate content-length"):
+    # http.client may reject combined Content-Length values before our
+    # raw-header duplicate check; either path must fail closed.
+    with pytest.raises(FetchError):
         fetch_url(serve([reply]))
 
 
