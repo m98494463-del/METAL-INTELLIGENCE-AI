@@ -2,6 +2,7 @@
 
 import ipaddress
 import socket
+import threading
 
 import dns.exception
 import pytest
@@ -25,7 +26,9 @@ class FakeResponse:
         self._position = 0
 
     def getheaders(self):
-        return list(self._headers.items())
+        if isinstance(self._headers, dict):
+            return list(self._headers.items())
+        return list(self._headers)
 
     def read(self, size=-1):
         if size < 0:
@@ -35,6 +38,9 @@ class FakeResponse:
         self._position = end
         return chunk
 
+    def read1(self, size=-1):
+        return self.read(size)
+
     def close(self):
         pass
 
@@ -42,12 +48,21 @@ class FakeResponse:
 class FakeSocket:
     def __init__(self):
         self.timeouts = []
+        self.shutdown_calls = []
+        self.closed = False
+        self.handshakes = 0
 
     def settimeout(self, value):
         self.timeouts.append(value)
 
+    def shutdown(self, how):
+        self.shutdown_calls.append(how)
+
+    def do_handshake(self):
+        self.handshakes += 1
+
     def close(self):
-        pass
+        self.closed = True
 
 
 class FakeConnection:
@@ -90,6 +105,19 @@ class FakeResolver:
 
 def public_ip():
     return ipaddress.ip_address("93.184.216.34")
+
+
+def patch_public_destination(monkeypatch, connection):
+    monkeypatch.setattr(
+        fetch_module,
+        "_resolve_public_addresses",
+        lambda host, port, timeout=5.0: [public_ip()],
+    )
+    monkeypatch.setattr(
+        fetch_module,
+        "_build_pinned_connection",
+        lambda *args: connection,
+    )
 
 
 def test_fetch_success_connects_using_prevalidated_ip(monkeypatch):
@@ -209,11 +237,7 @@ def test_redirect_to_domain_with_private_dns_is_rejected(monkeypatch):
                 return FakeAnswer([FakeRecord("93.184.216.34")])
             return FakeAnswer([FakeRecord("192.168.1.10")])
 
-    monkeypatch.setattr(
-        fetch_module.dns.resolver,
-        "Resolver",
-        PerHostResolver,
-    )
+    monkeypatch.setattr(fetch_module.dns.resolver, "Resolver", PerHostResolver)
     monkeypatch.setattr(
         fetch_module,
         "_build_pinned_connection",
@@ -267,16 +291,7 @@ def test_redirect_limit_is_enforced(monkeypatch):
 
 def test_response_larger_than_limit_is_rejected(monkeypatch):
     connection = FakeConnection(FakeResponse(200, {"Content-Length": "6"}, b"123456"))
-    monkeypatch.setattr(
-        fetch_module,
-        "_resolve_public_addresses",
-        lambda host, port, timeout=5.0: [public_ip()],
-    )
-    monkeypatch.setattr(
-        fetch_module,
-        "_build_pinned_connection",
-        lambda *args: connection,
-    )
+    patch_public_destination(monkeypatch, connection)
 
     with pytest.raises(ResponseTooLargeError):
         fetch_url("https://news.example/article", max_bytes=5)
@@ -284,16 +299,7 @@ def test_response_larger_than_limit_is_rejected(monkeypatch):
 
 def test_streamed_body_is_limited_even_without_content_length(monkeypatch):
     connection = FakeConnection(FakeResponse(200, {}, b"123456"))
-    monkeypatch.setattr(
-        fetch_module,
-        "_resolve_public_addresses",
-        lambda host, port, timeout=5.0: [public_ip()],
-    )
-    monkeypatch.setattr(
-        fetch_module,
-        "_build_pinned_connection",
-        lambda *args: connection,
-    )
+    patch_public_destination(monkeypatch, connection)
 
     with pytest.raises(ResponseTooLargeError):
         fetch_url("https://news.example/article", max_bytes=5)
@@ -301,16 +307,7 @@ def test_streamed_body_is_limited_even_without_content_length(monkeypatch):
 
 def test_compressed_response_is_rejected(monkeypatch):
     connection = FakeConnection(FakeResponse(200, {"Content-Encoding": "gzip"}, b"compressed"))
-    monkeypatch.setattr(
-        fetch_module,
-        "_resolve_public_addresses",
-        lambda host, port, timeout=5.0: [public_ip()],
-    )
-    monkeypatch.setattr(
-        fetch_module,
-        "_build_pinned_connection",
-        lambda *args: connection,
-    )
+    patch_public_destination(monkeypatch, connection)
 
     with pytest.raises(fetch_module.UnsupportedContentEncodingError):
         fetch_url("https://news.example/article")
@@ -318,20 +315,103 @@ def test_compressed_response_is_rejected(monkeypatch):
 
 def test_non_success_status_is_rejected(monkeypatch):
     connection = FakeConnection(FakeResponse(404))
-    monkeypatch.setattr(
-        fetch_module,
-        "_resolve_public_addresses",
-        lambda host, port, timeout=5.0: [public_ip()],
-    )
-    monkeypatch.setattr(
-        fetch_module,
-        "_build_pinned_connection",
-        lambda *args: connection,
-    )
+    patch_public_destination(monkeypatch, connection)
 
     with pytest.raises(fetch_module.HTTPStatusError) as error:
         fetch_url("https://news.example/missing")
     assert error.value.status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("status", "headers"),
+    [
+        (200, [("Content-Length", "5"), ("content-length", "5")]),
+        (200, [("Transfer-Encoding", "chunked"), ("transfer-encoding", "chunked")]),
+        (200, [("Content-Encoding", "identity"), ("content-encoding", "identity")]),
+        (302, [("Location", "/one"), ("location", "/two")]),
+    ],
+)
+def test_duplicate_security_sensitive_response_headers_are_rejected(
+    monkeypatch,
+    status,
+    headers,
+):
+    connection = FakeConnection(FakeResponse(status, headers, b"hello"))
+    patch_public_destination(monkeypatch, connection)
+
+    with pytest.raises(FetchError, match="Duplicate"):
+        fetch_url("https://news.example/article")
+
+
+@pytest.mark.parametrize("value", ["+5", "-1", "5, 5", "five"])
+def test_invalid_content_length_is_rejected(monkeypatch, value):
+    connection = FakeConnection(FakeResponse(200, {"Content-Length": value}, b"hello"))
+    patch_public_destination(monkeypatch, connection)
+
+    with pytest.raises(FetchError, match="Content-Length"):
+        fetch_url("https://news.example/article")
+
+
+def test_content_length_with_excessive_digit_count_is_rejected(monkeypatch):
+    connection = FakeConnection(FakeResponse(200, {"Content-Length": "9" * 5000}, b""))
+    patch_public_destination(monkeypatch, connection)
+
+    with pytest.raises(FetchError, match="Invalid Content-Length"):
+        fetch_url("https://news.example/article")
+
+
+def test_content_length_larger_than_received_body_is_rejected(monkeypatch):
+    connection = FakeConnection(FakeResponse(200, {"Content-Length": "10"}, b"short"))
+    patch_public_destination(monkeypatch, connection)
+
+    with pytest.raises(FetchError, match="truncated"):
+        fetch_url("https://news.example/article")
+
+
+def test_invalid_response_framing_is_rejected(monkeypatch):
+    connection = FakeConnection(
+        FakeResponse(
+            200,
+            {"Transfer-Encoding": "chunked", "Content-Length": "5"},
+            b"hello",
+        )
+    )
+    patch_public_destination(monkeypatch, connection)
+
+    with pytest.raises(FetchError, match="framing"):
+        fetch_url("https://news.example/article")
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "224.0.1.1",
+        "ff02::1",
+        "169.254.169.254",
+        "100.100.100.200",
+        "fd00:ec2::254",
+        "fe80::1",
+        "64:ff9b::7f00:1",
+        "64:ff9b:1::7f00:1",
+        "2002:7f00:1::1",
+        "168.63.129.16",
+        "161.26.0.10",
+        "166.8.0.1",
+        "2002:a83f:8110::1",
+        "2002:a11a:a::1",
+        "2002:a608:1::1",
+    ],
+)
+def test_multicast_nat64_private_6to4_and_azure_platform_targets_are_rejected(address):
+    with pytest.raises(UnsafeTargetError):
+        fetch_module._validated_public_addresses([ipaddress.ip_address(address)])
+
+
+def test_ipv4_mapped_ipv6_is_validated_as_ipv4():
+    mapped_private = ipaddress.ip_address("::ffff:10.0.0.1")
+
+    with pytest.raises(UnsafeTargetError):
+        fetch_module._validated_public_addresses([mapped_private])
 
 
 def test_http_connection_uses_pinned_ip(monkeypatch):
@@ -356,19 +436,20 @@ def test_http_connection_uses_pinned_ip(monkeypatch):
     connection.close()
 
 
-def test_https_connection_uses_original_hostname_for_tls_sni(monkeypatch):
+def test_https_connection_uses_original_hostname_and_explicit_handshake(monkeypatch):
+    raw_socket = FakeSocket()
+    tls_socket = FakeSocket()
     calls = []
-    fake_socket = FakeSocket()
 
     class FakeTLSContext:
-        def wrap_socket(self, raw_socket, server_hostname):
-            calls.append(server_hostname)
-            return raw_socket
+        def wrap_socket(self, raw, server_hostname, do_handshake_on_connect):
+            calls.append((raw, server_hostname, do_handshake_on_connect))
+            return tls_socket
 
     monkeypatch.setattr(
         socket,
         "create_connection",
-        lambda address, timeout: fake_socket,
+        lambda address, timeout: raw_socket,
     )
     connection = fetch_module._PinnedHTTPSConnection(
         "news.example",
@@ -380,37 +461,107 @@ def test_https_connection_uses_original_hostname_for_tls_sni(monkeypatch):
 
     connection.connect()
 
-    assert calls == ["news.example"]
+    assert calls == [(raw_socket, "news.example", False)]
+    assert connection.sock is tls_socket
+    assert tls_socket.handshakes == 1
     connection.close()
 
 
-def test_invalid_limits_are_rejected():
-    with pytest.raises(ValueError):
-        fetch_url("https://news.example", timeout=0)
-    with pytest.raises(ValueError):
-        fetch_url("https://news.example", max_bytes=0)
-    with pytest.raises(ValueError):
-        fetch_url("https://news.example", max_redirects=-1)
-
-
-def test_invalid_response_framing_is_rejected(monkeypatch):
-    connection = FakeConnection(
-        FakeResponse(
-            200,
-            {"Transfer-Encoding": "chunked", "Content-Length": "5"},
-            b"hello",
-        )
-    )
+def test_tcp_connect_uses_remaining_absolute_deadline(monkeypatch):
+    calls = []
+    fake_socket = FakeSocket()
     monkeypatch.setattr(
         fetch_module,
-        "_resolve_public_addresses",
-        lambda host, port, timeout=5.0: [public_ip()],
+        "_remaining_time",
+        lambda deadline: 0.375,
     )
     monkeypatch.setattr(
-        fetch_module,
-        "_build_pinned_connection",
-        lambda *args: connection,
+        socket,
+        "create_connection",
+        lambda address, timeout: calls.append((address, timeout)) or fake_socket,
+    )
+    connection = fetch_module._PinnedHTTPConnection(
+        "news.example",
+        80,
+        "93.184.216.34",
+        timeout=2.0,
+    )
+    connection._fetch_deadline = 123.0
+
+    connection.connect()
+
+    assert calls == [(("93.184.216.34", 80), 0.375)]
+    connection.close()
+
+
+def test_tls_handshake_uses_remaining_absolute_deadline(monkeypatch):
+    raw_socket = FakeSocket()
+    tls_socket = FakeSocket()
+    calls = []
+    monkeypatch.setattr(fetch_module, "_remaining_time", lambda deadline: 0.25)
+    monkeypatch.setattr(
+        socket,
+        "create_connection",
+        lambda address, timeout: calls.append((address, timeout)) or raw_socket,
     )
 
-    with pytest.raises(FetchError, match="framing"):
-        fetch_url("https://news.example/article")
+    class FakeTLSContext:
+        def wrap_socket(self, raw, server_hostname, do_handshake_on_connect):
+            return tls_socket
+
+    connection = fetch_module._PinnedHTTPSConnection(
+        "news.example",
+        443,
+        "93.184.216.34",
+        timeout=2.0,
+        context=FakeTLSContext(),
+    )
+    connection._fetch_deadline = 123.0
+
+    connection.connect()
+
+    assert calls == [(("93.184.216.34", 443), 0.25)]
+    assert tls_socket.timeouts == [0.25]
+    assert tls_socket.handshakes == 1
+    connection.close()
+
+
+def test_watchdog_shutdowns_the_active_socket():
+    connection = FakeConnection(FakeResponse(200))
+    expired = threading.Event()
+
+    fetch_module._abort_connection_socket(connection, expired)
+
+    assert expired.is_set()
+    assert connection.sock.shutdown_calls == [socket.SHUT_RDWR]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"timeout": 0},
+        {"timeout": -1},
+        {"timeout": float("nan")},
+        {"timeout": float("inf")},
+        {"timeout": 10**400},
+        {"timeout": fetch_module.threading.TIMEOUT_MAX * 2},
+        {"timeout": True},
+        {"timeout": None},
+        {"timeout": "15"},
+        {"max_bytes": 0},
+        {"max_bytes": 1.5},
+        {"max_bytes": True},
+        {"max_redirects": -1},
+        {"max_redirects": 1.5},
+        {"max_redirects": True},
+    ],
+)
+def test_invalid_limits_are_rejected(kwargs):
+    with pytest.raises(ValueError):
+        fetch_url("https://news.example", **kwargs)
+
+
+@pytest.mark.parametrize("user_agent", ["", "bad\nagent", "métal-news"])
+def test_invalid_user_agent_is_rejected(user_agent):
+    with pytest.raises(ValueError):
+        fetch_url("https://news.example", user_agent=user_agent)

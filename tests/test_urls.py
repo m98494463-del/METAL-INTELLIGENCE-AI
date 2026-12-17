@@ -44,3 +44,10 @@ def test_normalize_source_url(value, expected):
 def test_reject_invalid_or_unsafe_url_syntax(value):
     with pytest.raises(ValueError):
         normalize_source_url(value)
+
+
+def test_url_length_is_checked_after_percent_encoding():
+    value = "https://example.com/" + "خبر-معدن-" * 50
+
+    with pytest.raises(ValueError, match="Normalized source URL exceeds 2048"):
+        normalize_source_url(value)

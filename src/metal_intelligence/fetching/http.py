@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import http.client
 import ipaddress
+import math
+import re
 import socket
 import ssl
+import threading
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -25,6 +28,24 @@ from metal_intelligence.urls import normalize_source_url
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _READ_CHUNK_SIZE = 64 * 1024
+_SECURITY_SENSITIVE_HEADERS = {
+    "content-encoding",
+    "content-length",
+    "location",
+    "transfer-encoding",
+}
+# Prefixهای استاندارد translation که می‌توانند IPv4 مقصد را در IPv6 پنهان کنند.
+_NAT64_PREFIXES = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+)
+# Known platform endpoints that can be internally routed despite global-looking IPs.
+# Azure WireServer is a virtual public IP; IBM reserves these ranges for private endpoints.
+_BLOCKED_SPECIAL_IPV4_NETWORKS = (
+    ipaddress.ip_network("168.63.129.16/32"),
+    ipaddress.ip_network("161.26.0.0/16"),
+    ipaddress.ip_network("166.8.0.0/14"),
+)
 
 
 class FetchError(Exception):
@@ -74,6 +95,28 @@ class FetchResponse:
     body: bytes
 
 
+def _getresponse_preserving_socket(connection):
+    """پاسخ را parse می‌کند، اما socket را تا پایان خواندن بدنه باز نگه می‌دارد.
+
+    HTTPConnection.getresponse() برای پاسخ‌های Connection: close سوکت را
+    می‌بندد. ساخت مستقیم HTTPResponse با response_class همان parser استاندارد
+    را به‌کار می‌گیرد، بدون وابستگی به state و attributeهای خصوصی http.client.
+    اتصال در finally پس از اتمام یا رد پاسخ بسته می‌شود.
+    """
+    if connection.sock is None:
+        raise http.client.RemoteDisconnected("Connection closed before response headers.")
+    response = connection.response_class(connection.sock, method="GET")
+    try:
+        response.begin()
+    except ValueError as exc:
+        response.close()
+        raise FetchError("Malformed HTTP response status line or framing.") from exc
+    except Exception:
+        response.close()
+        raise
+    return response
+
+
 class _PinnedHTTPConnection(http.client.HTTPConnection):
     """HTTPConnection که فقط به IP از قبل اعتبارسنجی‌شده متصل می‌شود."""
 
@@ -82,10 +125,15 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
         super().__init__(host, port, timeout=timeout)
 
     def connect(self) -> None:
+        deadline = getattr(self, "_fetch_deadline", None)
+        timeout = _remaining_time(deadline) if deadline is not None else self.timeout
         self.sock = socket.create_connection(
             (self._pinned_address, self.port),
-            timeout=self.timeout,
+            timeout=timeout,
         )
+
+    def getresponse(self):
+        return _getresponse_preserving_socket(self)
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -103,33 +151,86 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         super().__init__(host, port, timeout=timeout, context=context)
 
     def connect(self) -> None:
+        deadline = getattr(self, "_fetch_deadline", None)
+        timeout = _remaining_time(deadline) if deadline is not None else self.timeout
         raw_socket = socket.create_connection(
             (self._pinned_address, self.port),
-            timeout=self.timeout,
+            timeout=timeout,
         )
+        # قبل از TLS handshake مرجع socket را منتشر می‌کنیم تا watchdog
+        # بتواند handshake معطل‌شده را نیز با shutdown قطع کند.
+        self.sock = raw_socket
         try:
-            self.sock = self._context.wrap_socket(
+            tls_socket = self._context.wrap_socket(
                 raw_socket,
                 server_hostname=self.host,
+                do_handshake_on_connect=False,
             )
+            self.sock = tls_socket
+            tls_socket.settimeout(
+                _remaining_time(deadline) if deadline is not None else self.timeout
+            )
+            tls_socket.do_handshake()
         except Exception:
-            raw_socket.close()
+            self.close()
             raise
+
+    def getresponse(self):
+        return _getresponse_preserving_socket(self)
+
+
+def _is_unsafe_public_address(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> bool:
+    """آدرس‌های غیرعمومی و IPv4های پنهان‌شده در قالب IPv6 را رد می‌کند."""
+    if isinstance(address, ipaddress.IPv4Address) and any(
+        address in network for network in _BLOCKED_SPECIAL_IPV4_NETWORKS
+    ):
+        return True
+    if not address.is_global or address.is_multicast:
+        return True
+
+    if isinstance(address, ipaddress.IPv6Address):
+        if any(address in prefix for prefix in _NAT64_PREFIXES):
+            return True
+
+        # Teredo یک تونل IPv6/IPv4 است؛ برای جلوگیری از دور زدن سیاست،
+        # این نوع آدرس به‌صورت محافظه‌کارانه پذیرفته نمی‌شود.
+        if address.teredo is not None:
+            return True
+
+        # 6to4 آدرس IPv4 را در 32 بیت ابتدایی بخش interface-id حمل می‌کند.
+        embedded_ipv4 = address.sixtofour
+        if embedded_ipv4 is not None and (
+            not embedded_ipv4.is_global
+            or embedded_ipv4.is_multicast
+            or any(embedded_ipv4 in network for network in _BLOCKED_SPECIAL_IPV4_NETWORKS)
+        ):
+            return True
+
+    return False
 
 
 def _validated_public_addresses(
     addresses: list[ipaddress.IPv4Address | ipaddress.IPv6Address],
 ):
     """تمام پاسخ‌های DNS را بررسی می‌کند؛ پاسخ mixed نیز رد می‌شود."""
-    unique_addresses = set(addresses)
-    if not unique_addresses:
+    normalized_addresses = set()
+    for address in addresses:
+        if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+            address = address.ipv4_mapped
+        normalized_addresses.add(address)
+
+    if not normalized_addresses:
         raise UnsafeTargetError("Hostname did not resolve to an IP address.")
 
-    unsafe = [address for address in unique_addresses if not address.is_global]
-    if unsafe:
+    if any(_is_unsafe_public_address(address) for address in normalized_addresses):
         raise UnsafeTargetError("Hostname resolves to a non-public IP address.")
 
-    return sorted(unique_addresses, key=lambda address: (address.version, int(address)))
+    return sorted(
+        normalized_addresses,
+        key=lambda address: (address.version, int(address)),
+    )
 
 
 def _resolve_public_addresses(host: str, port: int, timeout: float = 5.0):
@@ -170,16 +271,10 @@ def _resolve_public_addresses(host: str, port: int, timeout: float = 5.0):
                         resolved_address = ipaddress.ip_address(record.address)
                     except ValueError as exc:
                         raise UnsafeTargetError("Resolver returned an invalid IP address.") from exc
-                    if isinstance(resolved_address, ipaddress.IPv6Address):
-                        if resolved_address.ipv4_mapped is not None:
-                            resolved_address = resolved_address.ipv4_mapped
                     resolved.append(resolved_address)
 
         return _validated_public_addresses(resolved)
 
-    if isinstance(literal_address, ipaddress.IPv6Address):
-        if literal_address.ipv4_mapped is not None:
-            literal_address = literal_address.ipv4_mapped
     return _validated_public_addresses([literal_address])
 
 
@@ -211,39 +306,84 @@ def _remaining_time(deadline: float) -> float:
     return remaining
 
 
-def _read_bounded_response(response, connection, max_bytes: int, deadline: float) -> bytes:
-    headers = {key.lower(): value.strip() for key, value in response.getheaders()}
+def _normalize_response_headers(raw_headers) -> dict[str, str]:
+    """هدرها را بدون پنهان‌کردن تکرارهای حساس نرمال می‌کند."""
+    grouped: dict[str, list[str]] = {}
+    for name, value in raw_headers:
+        normalized_name = name.lower()
+        grouped.setdefault(normalized_name, []).append(value.strip())
 
-    content_encoding = headers.get("content-encoding", "identity").lower()
-    if content_encoding not in {"", "identity"}:
-        raise UnsupportedContentEncodingError("Compressed response bodies are not accepted.")
+    for name in _SECURITY_SENSITIVE_HEADERS:
+        if len(grouped.get(name, ())) > 1:
+            raise FetchError(f"Duplicate {name} response header is not accepted.")
+
+    headers = {
+        name: values[0] if len(values) == 1 else ", ".join(values)
+        for name, values in grouped.items()
+    }
+
+    content_length = headers.get("content-length")
+    if content_length is not None and re.fullmatch(r"[0-9]+", content_length) is None:
+        raise FetchError("Invalid Content-Length header.")
 
     transfer_encoding = headers.get("transfer-encoding", "").lower()
     if transfer_encoding and transfer_encoding != "chunked":
         raise FetchError("Unsupported Transfer-Encoding.")
-    if transfer_encoding and "content-length" in headers:
+    if transfer_encoding and content_length is not None:
         raise FetchError("Ambiguous response framing is not accepted.")
 
-    content_length = headers.get("content-length")
-    if content_length is not None:
+    return headers
+
+
+def _abort_connection_socket(connection, expired: threading.Event) -> None:
+    """پس از پایان مهلت کلی، هر socket فعال این اتصال را قطع می‌کند."""
+    expired.set()
+    sock = connection.sock
+    if sock is not None:
         try:
-            declared_size = int(content_length)
-        except ValueError as exc:
-            raise FetchError("Invalid Content-Length header.") from exc
-        if declared_size < 0:
-            raise FetchError("Invalid Content-Length header.")
-        if declared_size > max_bytes:
-            raise ResponseTooLargeError("Response exceeds the configured size limit.")
+            sock.shutdown(socket.SHUT_RDWR)
+        except (OSError, ValueError):
+            pass
+
+
+def _read_bounded_response(
+    response,
+    sock,
+    max_bytes: int,
+    deadline: float,
+    headers: Mapping[str, str],
+) -> bytes:
+    content_encoding = headers.get("content-encoding", "identity").lower()
+    if content_encoding not in {"", "identity"}:
+        raise UnsupportedContentEncodingError("Compressed response bodies are not accepted.")
+
+    content_length = headers.get("content-length")
+    try:
+        declared_size = int(content_length) if content_length is not None else None
+    except ValueError as exc:
+        # از عبور ValueError پایتون برای ارقام بسیار طولانی به لایهٔ فراخوانی جلوگیری می‌کنیم.
+        raise FetchError("Invalid Content-Length header.") from exc
+    if declared_size is not None and declared_size > max_bytes:
+        raise ResponseTooLargeError("Response exceeds the configured size limit.")
 
     body = bytearray()
     while True:
-        connection.sock.settimeout(_remaining_time(deadline))
-        chunk = response.read(min(_READ_CHUNK_SIZE, max_bytes - len(body) + 1))
+        sock.settimeout(_remaining_time(deadline))
+        try:
+            # read1 به‌جای پرکردن کامل buffer، دادهٔ موجود را برمی‌گرداند؛
+            # این رفتار امکان اعمال deadline کلی روی پاسخ‌های تدریجی را می‌دهد.
+            chunk = response.read1(min(_READ_CHUNK_SIZE, max_bytes - len(body) + 1))
+        except http.client.IncompleteRead as exc:
+            raise FetchError("Response body was truncated.") from exc
         if not chunk:
             break
         body.extend(chunk)
         if len(body) > max_bytes:
             raise ResponseTooLargeError("Response exceeds the configured size limit.")
+
+    _remaining_time(deadline)
+    if declared_size is not None and len(body) != declared_size:
+        raise FetchError("Response body was truncated.")
 
     return bytes(body)
 
@@ -255,8 +395,18 @@ def _request_one_ip(
     user_agent: str,
     max_bytes: int,
 ):
-    connection = _build_pinned_connection(parsed_url, address, _remaining_time(deadline))
+    remaining = _remaining_time(deadline)
+    connection = _build_pinned_connection(parsed_url, address, remaining)
+    # اتصال TCP و TLS نیز باید از زمان deadline مطلق استفاده کنند، نه timeout اولیه.
+    connection._fetch_deadline = deadline
     response = None
+    expired = threading.Event()
+    watchdog = threading.Timer(
+        remaining,
+        _abort_connection_socket,
+        args=(connection, expired),
+    )
+    watchdog.daemon = True
 
     headers = {
         "Host": parsed_url.netloc,
@@ -271,17 +421,39 @@ def _request_one_ip(
     target = urlunsplit(("", "", parsed_url.path or "/", parsed_url.query, ""))
 
     try:
+        # watchdog پیش از request شروع می‌شود تا انتظار برای TLS handshake،
+        # دریافت status line، headerها و body همگی زیر یک deadline باشند.
+        watchdog.start()
         connection.request("GET", target, headers=headers)
-        connection.sock.settimeout(_remaining_time(deadline))
+        if expired.is_set():
+            raise FetchTimeoutError("HTTP fetch deadline exceeded.")
+
+        sock = connection.sock
+        if sock is None:
+            raise FetchError("Connection closed before the response was received.")
+        sock.settimeout(_remaining_time(deadline))
         response = connection.getresponse()
-        response_headers = {key.lower(): value.strip() for key, value in response.getheaders()}
+        if expired.is_set():
+            raise FetchTimeoutError("HTTP fetch deadline exceeded.")
+
+        response_headers = _normalize_response_headers(response.getheaders())
+        _remaining_time(deadline)
 
         if response.status in _REDIRECT_STATUSES or not 200 <= response.status < 300:
             return response.status, response_headers, b""
 
-        body = _read_bounded_response(response, connection, max_bytes, deadline)
+        body = _read_bounded_response(
+            response,
+            sock,
+            max_bytes,
+            deadline,
+            response_headers,
+        )
+        if expired.is_set():
+            raise FetchTimeoutError("HTTP fetch deadline exceeded.")
         return response.status, response_headers, body
     finally:
+        watchdog.cancel()
         if response is not None:
             response.close()
         connection.close()
@@ -300,16 +472,28 @@ def fetch_url(
     DNS برای هر hop از ابتدا resolve می‌شود. تمام IPهای برگشتی باید
     عمومی باشند و socket به IP اعتبارسنجی‌شده متصل می‌شود؛ بنابراین
     تغییر پاسخ DNS بین اعتبارسنجی و اتصال نمی‌تواند مقصد socket را
-    عوض کند. هر redirect نیز همین روند را تکرار می‌کند.
+    عوض کند. هر redirect نیز همین روند را تکرار می‌کند. مهلت کلی شامل
+    TCP/TLS، دریافت headerها و خواندن body است.
     """
-    if timeout <= 0:
-        raise ValueError("timeout must be greater than zero.")
-    if max_bytes <= 0:
-        raise ValueError("max_bytes must be greater than zero.")
-    if max_redirects < 0:
-        raise ValueError("max_redirects cannot be negative.")
-    if not user_agent or any(ord(char) < 0x20 or ord(char) == 0x7F for char in user_agent):
-        raise ValueError("user_agent contains invalid characters.")
+    finite_timeout = False
+    if isinstance(timeout, (int, float)) and not isinstance(timeout, bool):
+        try:
+            finite_timeout = math.isfinite(timeout)
+        except OverflowError:
+            pass
+    if not finite_timeout or timeout <= 0 or timeout > threading.TIMEOUT_MAX:
+        raise ValueError("timeout must be finite, positive, and within the platform timer limit.")
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+        raise ValueError("max_bytes must be a positive integer.")
+    if isinstance(max_redirects, bool) or not isinstance(max_redirects, int) or max_redirects < 0:
+        raise ValueError("max_redirects must be a non-negative integer.")
+    if (
+        not isinstance(user_agent, str)
+        or not user_agent
+        or len(user_agent) > 512
+        or any(ord(char) < 0x20 or ord(char) > 0x7E for char in user_agent)
+    ):
+        raise ValueError("user_agent must contain 1-512 printable ASCII characters.")
 
     try:
         current_url = normalize_source_url(url)
