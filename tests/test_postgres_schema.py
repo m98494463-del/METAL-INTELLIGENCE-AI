@@ -167,7 +167,6 @@ def test_sources_table_and_postgres_persistence():
         engine.dispose()
 
 
-
 @pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
     reason="TEST_DATABASE_URL فقط در اجرای یکپارچگی PostgreSQL تنظیم می‌شود",
