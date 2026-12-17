@@ -51,5 +51,7 @@ jobs:
           alembic upgrade head
           alembic downgrade base
           alembic upgrade head
+      - name: بررسی اتصال برنامه به PostgreSQL
+        run: python -m metal_intelligence db-check
       - name: اجرای تست‌ها
         run: pytest -q
