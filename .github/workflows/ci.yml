@@ -139,3 +139,6 @@ jobs:
           uv sync --locked --extra dev
       - name: اجرای آزمون پذیرش روی WordPress واقعی
         run: uv run --locked pytest -q tests/acceptance
+      - name: لاگ خطای WordPress (فقط در شکست)
+        if: failure()
+        run: docker compose -f docker-compose.acceptance.yml run --rm wpcli wp eval 'echo file_get_contents(WP_CONTENT_DIR . "/debug.log");' 2>/dev/null | tail -60 || true

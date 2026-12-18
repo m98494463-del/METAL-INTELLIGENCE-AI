@@ -89,6 +89,13 @@ function metal_intelligence_tables_are_transactional() {
 function metal_intelligence_draft_response($operation_id, $post_id, $created) {
     $post = get_post($post_id);
     if (!$post || $post->post_status !== 'draft') {
+        // برای رسیدگی اپراتور: کدام operation به کدام پست با چه وضعیتی تعارض دارد.
+        error_log(sprintf(
+            'metal-intelligence: conflict operation_id=%s post_id=%d actual_status=%s',
+            $operation_id,
+            (int) $post_id,
+            $post ? $post->post_status : 'missing'
+        ));
         return new WP_Error(
             'metal_intelligence_existing_not_draft',
             'The operation is already associated with a post that is not a Draft.',
@@ -260,6 +267,12 @@ function metal_intelligence_create_draft(WP_REST_Request $request) {
         return metal_intelligence_draft_response($operation_id, (int) $post_id, true);
     } catch (Throwable $error) {
         $wpdb->query('ROLLBACK');
+        // ریشهٔ خطا برای اپراتور ثبت می‌شود؛ پاسخ بدون جزئیات داخلی می‌ماند.
+        error_log(sprintf(
+            'metal-intelligence: draft failed operation_id=%s error=%s',
+            $operation_id,
+            $error->getMessage()
+        ));
         return new WP_Error(
             'metal_intelligence_draft_failed',
             'The Draft operation failed and can be retried with the same operation_id.',

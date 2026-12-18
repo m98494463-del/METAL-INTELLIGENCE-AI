@@ -34,6 +34,9 @@ services:
       # توجه: در wp-config.php فقط define مجاز است؛ add_filter هنوز تعریف نشده است.
       WORDPRESS_CONFIG_EXTRA: |
         define( 'WP_ENVIRONMENT_TYPE', 'local' );
+        define( 'WP_DEBUG', true );
+        define( 'WP_DEBUG_LOG', '/var/www/html/wp-content/debug.log' );
+        define( 'WP_DEBUG_DISPLAY', false );
     ports:
       - "8090:80"
     volumes:

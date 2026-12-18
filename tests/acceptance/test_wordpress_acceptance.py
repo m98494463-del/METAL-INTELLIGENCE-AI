@@ -64,20 +64,6 @@ def _wpcli(*args: str) -> str:
     return result.stdout.strip()
 
 
-def _create_with_retry(client: WordPressClient, operation_id: uuid.UUID, title: str) -> int:
-    """طبق قرارداد افزونه، خطای ۵۰۰ گذراست و با همان operation_id تکرار می‌شود."""
-    for attempt in range(5):
-        try:
-            draft = client.create_draft(
-                operation_id=operation_id, title=title, content="<p>Concurrent attempt.</p>"
-            )
-            return draft.post_id
-        except WordPressHTTPError as exc:
-            if exc.status_code != 500 or attempt == 4:
-                raise
-    raise AssertionError("unreachable")
-
-
 def test_creates_real_draft(client: WordPressClient):
     draft = client.create_draft(
         operation_id=uuid.uuid4(),
@@ -111,14 +97,31 @@ def test_retry_with_same_operation_id_returns_same_post(client: WordPressClient)
 def test_concurrent_same_operation_creates_single_post(client: WordPressClient):
     operation_id = uuid.uuid4()
 
+    seen_errors: list[str] = []
+
     def _create(_: int) -> int:
-        return _create_with_retry(client, operation_id, "Acceptance: concurrent single post")
+        for _attempt in range(5):
+            try:
+                draft = client.create_draft(
+                    operation_id=operation_id,
+                    title="Acceptance: concurrent single post",
+                    content="<p>Concurrent attempt.</p>",
+                )
+                return draft.post_id
+            except WordPressHTTPError as exc:
+                seen_errors.append(f"HTTP {exc.status_code}")
+                # طبق قرارداد افزونه، 500 گذراست و با همان operation_id تکرار می‌شود.
+                if exc.status_code != 500:
+                    raise
+        raise AssertionError("too many uncertain retries")
 
     with ThreadPoolExecutor(max_workers=6) as executor:
         post_ids = list(executor.map(_create, range(6)))
 
     # همهٔ درخواست‌های هم‌زمان باید به همان یک پست برسند.
-    assert len(set(post_ids)) == 1
+    assert len(set(post_ids)) == 1, f"seen errors: {seen_errors}"
+    # فقط خطاهای گذرای 500 ممکن بوده؛ 409 قطعی در هم‌زمانی یعنی باگ افزونه.
+    assert all(code == "HTTP 500" for code in seen_errors), f"seen errors: {seen_errors}"
     # شمارش مستقل سمت سرور: دقیقاً یک پست با این operation_id.
     ids = _wpcli(
         "post",
