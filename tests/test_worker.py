@@ -206,7 +206,8 @@ def test_worker_deduplicates_sources_redirecting_to_same_article(session_factory
     assert second.failed == 0
     assert second.skipped == 2
     assert second.processed == 0
-    assert calls == ["https://example.com/feed-a", "https://example.com/feed-b"]
+    # ترتیب پردازش منابع به created_at/id وابسته است؛ فقط مجموعهٔ فراخوانی‌ها مهم است.
+    assert sorted(calls) == ["https://example.com/feed-a", "https://example.com/feed-b"]
 
     with session_factory() as session:
         assert len(session.scalars(select(Article)).all()) == 1
