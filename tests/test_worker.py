@@ -218,34 +218,48 @@ def test_worker_deduplicates_sources_redirecting_to_same_article(session_factory
         ]
 
 
-def test_worker_finds_article_through_alias(session_factory):
+def test_worker_finds_article_through_alias_only(session_factory):
+    # مقاله‌ای که نه url و نه requested_url آن با URL منبع مطابقت دارد؛
+    # تنها مسیر شناسایی، جدول article_url_aliases است.
     with session_factory() as session:
         source = _add_source(session, "https://example.com/feed-a")
+        article = Article(
+            source_id=source.id,
+            requested_url="https://example.com/unrelated-origin",
+            url="https://example.com/real-article",
+            extracted_text="Body.",
+            status="extracted",
+        )
+        session.add(article)
+        session.flush()
+        session.add(
+            ArticleUrlAlias(
+                article_id=article.id,
+                requested_url="https://example.com/feed-a",
+            )
+        )
+        session.commit()
+        article_id = article.id
+
+    calls: list[str] = []
 
     def fake_fetch(url, **kwargs):
+        calls.append(url)
         return FakeFetchResponse(
-            final_url="https://example.com/shared-article",
+            final_url="https://example.com/real-article",
             requested_url=url,
             headers={},
             body=HTML_PAGE,
         )
 
-    first = run_once(session_factory, fetch=fake_fetch)
-
-    # alias ساختگی معادل URL منبع دوم؛ نشان می‌دهد جست‌وجوی alias به مقاله می‌رسد.
-    with session_factory() as session:
-        article = session.scalar(select(Article))
-        session.add(
-            ArticleUrlAlias(article_id=article.id, requested_url="https://example.com/feed-b")
-        )
-        session.commit()
-
     summary = run_once(session_factory, fetch=fake_fetch)
 
-    assert summary.outcomes[0].article_id == article.id
-    assert summary.outcomes[0].source_id == source.id
+    # شناسایی از طریق alias بدون هیچ درخواست HTTP انجام شده است.
+    assert calls == []
     assert summary.extracted == 0
-    assert len(first.outcomes) == 1
+    assert summary.skipped == 1
+    assert summary.outcomes[0].article_id == article_id
+    assert summary.outcomes[0].source_id == source.id
 
 
 def test_worker_limit_restricts_processed_sources(session_factory):
