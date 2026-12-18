@@ -211,3 +211,17 @@ def test_invalid_max_paragraphs_is_rejected():
         extract_article(HTML_SAMPLE, max_paragraphs=-1)
     with pytest.raises(ValueError):
         extract_article(HTML_SAMPLE, max_paragraphs=True)
+
+
+def test_unclosed_paragraph_tags_are_implicitly_closed():
+    document = b"<html><body><p>first<p>second<p>third</body></html>"
+    result = extract_article(document)
+
+    assert result.paragraphs == ("first", "second", "third")
+
+
+def test_unclosed_li_items_are_implicitly_closed():
+    document = b"<html><body><ul><li>alpha<li>beta</ul></body></html>"
+    result = extract_article(document)
+
+    assert result.paragraphs == ("alpha", "beta")

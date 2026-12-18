@@ -14,7 +14,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from metal_intelligence.db.base import Base
 
@@ -81,6 +81,18 @@ class Article(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+
+    @validates("title")
+    def truncate_title(self, _key: str, value: str | None) -> str | None:
+        """عنوان را به سقف ستون (۵۰۰ نویسه) کوتاه می‌کند.
+
+        عنوان‌های غیرعادی از صفحات خراب نباید کل دور Worker را با
+        DataError بشکنند؛ کوتاه‌سازی در لایهٔ مدل، همهٔ مسیرهای نوشتن
+        را پوشش می‌دهد.
+        """
+        if value is None:
+            return None
+        return value[:500]
 
 
 class ArticleUrlAlias(Base):
