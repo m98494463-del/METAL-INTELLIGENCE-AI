@@ -1,7 +1,7 @@
-"""آزمون پذیرش افزونهٔ WordPress روی نصب واقعی (WordPress + MySQL).
+"""آزمون پذیرش WordPress و guard مستقل برای ایمن‌سازی مقصد آزمون.
 
-این ماژول فقط وقتی اجرا می‌شود که متغیرهای محیطی آزمون پذیرش تنظیم شده باشند؛
-در سایر اجراها (تست‌های معمول و CI اصلی) skip می‌شود.
+سناریوهای یکپارچه فقط با متغیرهای محیطی آزمون اجرا می‌شوند؛ آزمون‌های guard
+همیشه اجرا می‌شوند تا URL ناامن هرگز به WordPress خارجی یا عملیاتی نرسد.
 
 متغیرهای محیطی:
 - METAL_AI_ACCEPTANCE_BASE_URL        مثال: http://127.0.0.1:8090 (اجباری برای اجرا)
@@ -41,7 +41,9 @@ def _validate_acceptance_base_url(value: str) -> str:
         port = parts.port
         address = ipaddress.ip_address(hostname or "")
     except ValueError as exc:
-        raise ValueError("Acceptance URL must use a numeric loopback IP and explicit port.") from exc
+        raise ValueError(
+            "Acceptance URL must use a numeric loopback IP and explicit port."
+        ) from exc
 
     if (
         parts.scheme.lower() != "http"

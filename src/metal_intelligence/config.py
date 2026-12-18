@@ -47,7 +47,11 @@ class Settings(BaseSettings):
             raise ValueError("wordpress_base_url is invalid") from exc
         scheme = parts.scheme.lower()
         try:
-            loopback = bool(hostname) and "%" not in hostname and ipaddress.ip_address(hostname).is_loopback
+            loopback = (
+                bool(hostname)
+                and "%" not in hostname
+                and ipaddress.ip_address(hostname).is_loopback
+            )
         except ValueError:
             loopback = False
         # استثنای صریح و محدود: http فقط برای loopback و فقط با flag آزمون محلی.
@@ -79,6 +83,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_wordpress_configuration(self) -> Settings:
+        if self.environment == "production" and self.wordpress_allow_insecure_loopback:
+            raise ValueError("wordpress_allow_insecure_loopback cannot be enabled in production")
         configured = (
             self.wordpress_base_url is not None,
             self.wordpress_username is not None,

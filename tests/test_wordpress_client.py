@@ -197,7 +197,27 @@ def test_insecure_loopback_accepts_only_loopback_http_links():
         opener=opener,
     )
     draft = client.create_draft(operation_id=operation_id, title="t", content="c")
-    assert draft.url == "http://localhost:8090/?p=123"
+    assert draft.url == "http://127.0.0.1:8090/?p=123"
+
+    # نام DNS حتی اگر به loopback resolve شود، مجاز نیست.
+    dns_link_client = WordPressClient(
+        base_url="http://127.0.0.1:8090",
+        username="api-user",
+        application_password="abcd efgh",
+        allow_insecure_loopback=True,
+        opener=FakeOpener(
+            response=FakeResponse(
+                {
+                    "operation_id": str(operation_id),
+                    "id": 125,
+                    "status": "draft",
+                    "link": "http://localhost:8090/?p=125",
+                }
+            )
+        ),
+    )
+    with pytest.raises(WordPressProtocolError):
+        dns_link_client.create_draft(operation_id=operation_id, title="t", content="c")
 
     # در حالت امن، لینک http حتی برای loopback هم رد می‌شود.
     secure_client = WordPressClient(

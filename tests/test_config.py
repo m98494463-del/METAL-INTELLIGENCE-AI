@@ -105,3 +105,18 @@ def test_wordpress_insecure_loopback_rejects_dns_names_even_with_flag():
             wordpress_username="api-user",
             wordpress_application_password=SecretStr("abcd efgh"),
         )
+
+
+
+def test_wordpress_insecure_loopback_forbidden_in_production():
+    from pydantic import SecretStr
+
+    with pytest.raises(ValidationError, match="cannot be enabled in production"):
+        Settings(
+            environment="production",
+            database_url=SecretStr("postgresql+psycopg://user:pass@localhost/db"),
+            wordpress_allow_insecure_loopback=True,
+            wordpress_base_url="http://127.0.0.1:8090",
+            wordpress_username="api-user",
+            wordpress_application_password=SecretStr("abcd efgh"),
+        )
