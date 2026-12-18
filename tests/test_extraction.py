@@ -57,6 +57,44 @@ def test_navigation_and_aside_are_excluded():
     assert "Advertisement" not in result.text
 
 
+@pytest.mark.parametrize(
+    "layout_tag",
+    ["nav", "aside", "footer", "header"],
+)
+def test_paragraphs_inside_layout_sections_are_excluded(layout_tag):
+    document = (
+        f"<html><body><{layout_tag}><p>Layout paragraph</p></{layout_tag}>"
+        "<p>Real content.</p></body></html>".encode()
+    )
+    result = extract_article(document)
+
+    assert result.paragraphs == ("Real content.",)
+
+
+def test_layout_sections_nested_in_article_are_excluded():
+    document = (
+        b"<html><body><article>"
+        b"<nav><ul><li><p>Menu entry</p></li></ul></nav>"
+        b"<p>Article body.</p>"
+        b"<footer><p>Copyright notice</p></footer>"
+        b"</article></body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.paragraphs == ("Article body.",)
+
+
+def test_h1_inside_header_is_still_used_as_title_fallback():
+    document = (
+        b"<html><body><header><h1>Article headline</h1><p>Header text</p></header>"
+        b"<p>Body paragraph.</p></body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.title == "Article headline"
+    assert result.paragraphs == ("Body paragraph.",)
+
+
 def test_entities_and_control_characters_are_cleaned():
     document = b"<html><body><p>Copper &amp; zinc\x00  prices</p></body></html>"
     result = extract_article(document)
@@ -106,6 +144,29 @@ def test_naive_published_time_is_rejected():
     result = extract_article(document)
 
     assert result.published_at is None
+
+
+def test_date_modified_is_not_used_as_published_time():
+    document = (
+        b"<html><head>"
+        b"<meta itemprop='dateModified' content='2026-06-30T12:00:00Z'>"
+        b"</head><body><p>Text.</p></body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is None
+
+
+def test_date_published_is_accepted_as_published_time():
+    document = (
+        b"<html><head>"
+        b"<meta itemprop='datePublished' content='2026-01-02T03:04:05Z'>"
+        b"</head><body><p>Text.</p></body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is not None
+    assert result.published_at.year == 2026
 
 
 def test_garbage_published_time_is_ignored():

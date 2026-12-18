@@ -26,7 +26,8 @@ _META_PUBLISHED_PROPERTIES = (
     ("name", "publication_date"),
     ("name", "date"),
     ("itemprop", "datePublished"),
-    ("itemprop", "dateModified"),
+    # dateModified عمداً پذیرفته نمی‌شود: تاریخ ویرایش معنای متفاوتی از
+    # تاریخ انتشار دارد و نباید به‌عنوان published_at ذخیره شود.
 )
 
 
@@ -58,6 +59,7 @@ class _ParserState:
     paragraph_parts: list[str] = field(default_factory=list)
     paragraphs: list[str] = field(default_factory=list)
     paragraph_depth: int = 0
+    layout_depth: int = 0
     skip_depth: int = 0
     published_candidates: list[str] = field(default_factory=list)
 
@@ -65,6 +67,10 @@ class _ParserState:
 # عناصری که متن آن‌ها هرگز وارد خروجی نمی‌شود.
 # head جداگانه رد نمی‌شود چون title و meta در آن قرار دارند.
 _SKIP_TAGS = {"script", "style", "noscript", "template", "svg"}
+
+# بخش‌های چیدمان صفحه: متن پاراگرافی آن‌ها بخشی از بدنهٔ مقاله نیست؛
+# برخلاف skip کامل، عنوان سند و h1 داخل آن‌ها (نظیر h1 در header) حفظ می‌شود.
+_LAYOUT_TAGS = {"nav", "aside", "footer", "header"}
 
 # عناصری که متن آن‌ها بخشی از بدنهٔ مقاله نیست.
 # عنوان سند و h1 جداگانه استخراج می‌شوند.
@@ -99,7 +105,9 @@ class _ArticleHTMLParser(HTMLParser):
         if state.skip_depth:
             return
 
-        if normalized_tag == "title":
+        if normalized_tag in _LAYOUT_TAGS:
+            state.layout_depth += 1
+        elif normalized_tag == "title":
             state.in_title = True
         elif normalized_tag == "h1":
             state.h1_depth += 1
@@ -127,7 +135,9 @@ class _ArticleHTMLParser(HTMLParser):
         if state.skip_depth:
             return
 
-        if normalized_tag == "title":
+        if normalized_tag in _LAYOUT_TAGS:
+            state.layout_depth = max(0, state.layout_depth - 1)
+        elif normalized_tag == "title":
             state.in_title = False
         elif normalized_tag == "h1":
             state.h1_depth = max(0, state.h1_depth - 1)
@@ -144,7 +154,9 @@ class _ArticleHTMLParser(HTMLParser):
             state.title_parts.append(data)
         if state.h1_depth:
             state.h1_parts.append(data)
-        if state.paragraph_depth:
+        # متن پاراگرافی داخل بخش‌های چیدمان (nav، aside، footer، header)
+        # وارد بدنهٔ مقاله نمی‌شود.
+        if state.paragraph_depth and not state.layout_depth:
             state.paragraph_parts.append(data)
 
     # -- متادیتا --
@@ -155,7 +167,7 @@ class _ArticleHTMLParser(HTMLParser):
         if not content:
             return
         for key, expected in _META_PUBLISHED_PROPERTIES:
-            if attribute_map.get(key, "").lower() == expected:
+            if attribute_map.get(key, "").lower() == expected.lower():
                 state.published_candidates.append(content)
                 return
 

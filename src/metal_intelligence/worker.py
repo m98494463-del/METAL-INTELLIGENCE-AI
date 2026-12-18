@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from metal_intelligence.extraction import ExtractionError, extract_article
@@ -70,7 +70,13 @@ def run_once(
         sources = session.scalars(query).all()
 
         for source in sources:
-            existing = session.scalar(select(Article).where(Article.url == source.url))
+            # مقاله ممکن است با URL نهایی (پس از redirect) ذخیره شده باشد؛
+            # جست‌وجو روی هر دو URL از دریافت تکراری HTTP جلوگیری می‌کند.
+            existing = session.scalar(
+                select(Article).where(
+                    or_(Article.url == source.url, Article.requested_url == source.url)
+                )
+            )
             if existing is not None:
                 skipped_count += 1
                 outcomes.append(
@@ -105,6 +111,7 @@ def run_once(
 
                 article = Article(
                     source_id=source.id,
+                    requested_url=str(response.requested_url),
                     url=final_url,
                     title=extracted.title,
                     published_at=extracted.published_at,

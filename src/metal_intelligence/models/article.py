@@ -31,6 +31,7 @@ class Article(Base):
     __table_args__ = (
         Index("ix_articles_source_id", "source_id"),
         Index("ix_articles_status", "status"),
+        Index("ix_articles_requested_url", "requested_url"),
         CheckConstraint(
             "status IN ('new', 'extracted', 'published')",
             name="article_status",
@@ -47,6 +48,9 @@ class Article(Base):
         ForeignKey("sources.id", ondelete="CASCADE"),
         nullable=False,
     )
+    # URL درخواستی منبع؛ ممکن است پیش از redirect با URL نهایی یکسان نباشد.
+    # این ستون جست‌وجوی تکراری را بدون دریافت دوبارهٔ HTTP ممکن می‌کند.
+    requested_url: Mapped[str] = mapped_column(String(2048), nullable=False)
     # URL نهایی پس از redirectها؛ همیشه canonical و یکتا است.
     url: Mapped[str] = mapped_column(String(2048), nullable=False, unique=True)
     title: Mapped[str | None] = mapped_column(String(500), nullable=True)

@@ -14,6 +14,7 @@ def upgrade() -> None:
         "articles",
         sa.Column("id", sa.Uuid(as_uuid=True), nullable=False),
         sa.Column("source_id", sa.Uuid(as_uuid=True), nullable=False),
+        sa.Column("requested_url", sa.String(length=2048), nullable=False),
         sa.Column("url", sa.String(length=2048), nullable=False),
         sa.Column("title", sa.String(length=500), nullable=True),
         sa.Column("published_at", sa.DateTime(timezone=True), nullable=True),
@@ -62,6 +63,12 @@ def upgrade() -> None:
         unique=False,
     )
     op.create_index(
+        "ix_articles_requested_url",
+        "articles",
+        ["requested_url"],
+        unique=False,
+    )
+    op.create_index(
         "ix_articles_status",
         "articles",
         ["status"],
@@ -71,5 +78,6 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_index("ix_articles_status", table_name="articles")
+    op.drop_index("ix_articles_requested_url", table_name="articles")
     op.drop_index("ix_articles_source_id", table_name="articles")
     op.drop_table("articles")

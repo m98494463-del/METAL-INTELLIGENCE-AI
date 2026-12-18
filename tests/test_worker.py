@@ -15,6 +15,7 @@ from metal_intelligence.worker import run_once
 
 @dataclass(frozen=True)
 class FakeFetchResponse:
+    requested_url: str
     final_url: str
     headers: dict[str, str]
     body: bytes
@@ -55,6 +56,7 @@ def test_worker_extracts_and_persists_articles(session_factory):
         calls.append(url)
         return FakeFetchResponse(
             final_url="https://example.com/copper-news/final",
+            requested_url=url,
             headers={"content-type": "text/html; charset=utf-8"},
             body=HTML_PAGE,
         )
@@ -82,9 +84,13 @@ def test_worker_is_idempotent_across_reruns(session_factory):
     with session_factory() as session:
         _add_source(session, "https://example.com/copper-news")
 
+    calls: list[str] = []
+
     def fake_fetch(url, **kwargs):
+        calls.append(url)
         return FakeFetchResponse(
             final_url="https://example.com/copper-news/final",
+            requested_url=url,
             headers={},
             body=HTML_PAGE,
         )
@@ -96,9 +102,40 @@ def test_worker_is_idempotent_across_reruns(session_factory):
     assert second.extracted == 0
     assert second.skipped == 1
     assert second.processed == 0
+    # مقاله با URL نهایی ذخیره شده است؛ اجرای دوم نباید HTTP بگیرد.
+    assert calls == ["https://example.com/copper-news"]
 
     with session_factory() as session:
+        article = session.scalar(select(Article))
+        assert article is not None
+        assert article.requested_url == "https://example.com/copper-news"
+        assert article.url == "https://example.com/copper-news/final"
         assert len(session.scalars(select(Article)).all()) == 1
+
+
+def test_worker_skips_refetch_for_redirecting_source_url(session_factory):
+    # منبعی که URL آن به مقاله‌ای با URL نهایی متفاوت redirect می‌شود.
+    with session_factory() as session:
+        _add_source(session, "https://example.com/short-link")
+
+    calls: list[str] = []
+
+    def fake_fetch(url, **kwargs):
+        calls.append(url)
+        return FakeFetchResponse(
+            final_url="https://example.com/real-article",
+            requested_url=url,
+            headers={},
+            body=HTML_PAGE,
+        )
+
+    run_once(session_factory, fetch=fake_fetch)
+    summary = run_once(session_factory, fetch=fake_fetch)
+
+    # فقط یک درخواست HTTP در کل دو اجرا؛ URL اولیهٔ منبع در requested_url نگه داشته می‌شود.
+    assert calls == ["https://example.com/short-link"]
+    assert summary.extracted == 0
+    assert summary.skipped == 1
 
 
 def test_worker_skips_disabled_sources(session_factory):
@@ -145,6 +182,7 @@ def test_worker_deduplicates_sources_redirecting_to_same_article(session_factory
     def fake_fetch(url, **kwargs):
         return FakeFetchResponse(
             final_url="https://example.com/shared-article",
+            requested_url=url,
             headers={},
             body=HTML_PAGE,
         )
@@ -164,7 +202,7 @@ def test_worker_limit_restricts_processed_sources(session_factory):
         _add_source(session, "https://example.com/b")
 
     def fake_fetch(url, **kwargs):
-        return FakeFetchResponse(final_url=url, headers={}, body=HTML_PAGE)
+        return FakeFetchResponse(requested_url=url, final_url=url, headers={}, body=HTML_PAGE)
 
     summary = run_once(session_factory, fetch=fake_fetch, limit=1)
 
@@ -197,7 +235,7 @@ def test_worker_summary_ids_are_uuids(session_factory):
         _add_source(session, "https://example.com/ids")
 
     def fake_fetch(url, **kwargs):
-        return FakeFetchResponse(final_url=url, headers={}, body=HTML_PAGE)
+        return FakeFetchResponse(requested_url=url, final_url=url, headers={}, body=HTML_PAGE)
 
     summary = run_once(session_factory, fetch=fake_fetch)
 

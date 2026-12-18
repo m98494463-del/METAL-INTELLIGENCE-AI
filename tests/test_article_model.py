@@ -41,6 +41,7 @@ def test_article_persists_with_defaults(session):
 
     article = Article(
         source_id=source.id,
+        requested_url="https://example.com/news/copper-2026",
         url="https://example.com/news/copper-2026",
         title="Copper prices rise",
         extracted_text="Global copper demand increased.",
@@ -65,11 +66,13 @@ def test_article_url_must_be_unique(session):
         [
             Article(
                 source_id=source.id,
+                requested_url="https://example.com/news/copper-2026",
                 url="https://example.com/news/copper-2026",
                 extracted_text="First copy.",
             ),
             Article(
                 source_id=source.id,
+                requested_url="https://example.com/news/copper-2026",
                 url="https://example.com/news/copper-2026",
                 extracted_text="Duplicate copy.",
             ),
@@ -85,6 +88,7 @@ def test_article_status_is_constrained(session):
     session.add(
         Article(
             source_id=source.id,
+            requested_url="https://example.com/news/invalid-status",
             url="https://example.com/news/invalid-status",
             extracted_text="Body.",
             status="unexpected",
@@ -99,6 +103,7 @@ def test_article_requires_existing_source(session):
     session.add(
         Article(
             source_id=uuid.uuid4(),
+            requested_url="https://example.com/news/orphan",
             url="https://example.com/news/orphan",
             extracted_text="Body.",
         )
@@ -113,6 +118,7 @@ def test_deleting_source_cascades_to_articles(session):
     session.add(
         Article(
             source_id=source.id,
+            requested_url="https://example.com/news/cascade",
             url="https://example.com/news/cascade",
             extracted_text="Body.",
         )
