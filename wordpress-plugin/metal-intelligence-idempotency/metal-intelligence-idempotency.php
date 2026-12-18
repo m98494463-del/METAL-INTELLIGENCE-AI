@@ -28,7 +28,7 @@ function metal_intelligence_activate_plugin() {
         updated_at datetime NOT NULL,
         PRIMARY KEY  (operation_id),
         UNIQUE KEY post_id (post_id)
-    ) {$charset_collate};";
+    ) ENGINE=InnoDB {$charset_collate};";
 
     dbDelta($sql);
 }
@@ -60,6 +60,31 @@ function metal_intelligence_register_routes() {
     );
 }
 add_action('rest_api_init', 'metal_intelligence_register_routes');
+
+function metal_intelligence_tables_are_transactional() {
+    global $wpdb;
+
+    $required_tables = array(
+        $wpdb->posts,
+        $wpdb->postmeta,
+        metal_intelligence_operations_table(),
+    );
+
+    foreach ($required_tables as $table_name) {
+        $engine = $wpdb->get_var(
+            $wpdb->prepare(
+                'SELECT ENGINE FROM information_schema.TABLES '
+                . 'WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s',
+                $table_name
+            )
+        );
+        if (strtoupper((string) $engine) !== 'INNODB') {
+            return false;
+        }
+    }
+
+    return true;
+}
 
 function metal_intelligence_draft_response($operation_id, $post_id, $created) {
     $post = get_post($post_id);
@@ -102,6 +127,14 @@ function metal_intelligence_create_draft(WP_REST_Request $request) {
             'metal_intelligence_invalid_content',
             'A non-empty title and content are required.',
             array('status' => 400)
+        );
+    }
+
+    if (!metal_intelligence_tables_are_transactional()) {
+        return new WP_Error(
+            'metal_intelligence_non_transactional_storage',
+            'The posts, postmeta and idempotency tables must use InnoDB.',
+            array('status' => 500)
         );
     }
 
