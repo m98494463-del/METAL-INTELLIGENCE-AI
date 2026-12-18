@@ -107,6 +107,28 @@ Application Password فقط روی HTTPS استفاده می‌شود. کلای�
 
 فعال‌سازی افزونه روی WordPress واقعی، provision بازبین‌ها، اتصال به ارائه‌دهندهٔ هویت و آزمون end-to-end در محیط آزمایشی، مراحل استقرار هستند و با تست‌های محلی/CI جایگزین نمی‌شوند.
 
+## آزمون پذیرش WordPress/MySQL
+
+پشتهٔ آزمون پذیرش در `docker-compose.acceptance.yml` است: MySQL 8، WordPress با افزونهٔ `metal-intelligence-idempotency` (سوارشده از مخزن) و wp-cli. سناریوها در `tests/acceptance/test_wordpress_acceptance.py` هستند: ساخت Draft واقعی، retry با همان `operation_id` برگرداندن همان پست، درخواست‌های هم‌زمان فقط یک پست می‌سازند، تغییر وضعیت پست سمت سرور به 409 قطعی می‌رسد و پس از بازگرداندن وضعیت همان پست بازیابی می‌شود، و `operation_id` نامعتبر با 400 رد می‌شود.
+
+اجرای محلی (روی هر ماشین دارای Docker):
+
+~~~bash
+docker compose -f docker-compose.acceptance.yml up -d --wait wordpress
+docker compose -f docker-compose.acceptance.yml run --rm wpcli core install --url=http://localhost:8090 --title=Acceptance --admin_user=metal-ai --admin_password=acceptance-only-password --admin_email=metal-ai@example.test --skip-email
+docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 plugin activate metal-intelligence-idempotency
+APP_PASSWORD=$(docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 user application-password create metal-ai acceptance --porcelain)
+export METAL_AI_ACCEPTANCE_BASE_URL=http://localhost:8090
+export METAL_AI_ACCEPTANCE_USERNAME=metal-ai
+export METAL_AI_ACCEPTANCE_APPLICATION_PASSWORD="$APP_PASSWORD"
+export METAL_AI_ACCEPTANCE_WPCLI="docker compose -f docker-compose.acceptance.yml exec -T wpcli"
+uv run --locked pytest -q tests/acceptance
+~~~
+
+بدون این متغیرهای محیطی، این آزمون‌ها skip می‌شوند و در jobهای `test` و `plugin-lint` اجرا نمی‌شوند؛ job مستقل `acceptance` در CI همین پشته را روی GitHub Actions بالا می‌آورد.
+
+**حالت loopback ناامن:** برای آزمون محلی، `METAL_AI_WORDPRESS_ALLOW_INSECURE_LOOPBACK=1` فقط آدرس‌های `http://` روی `localhost`/`127.0.0.1`/`::1` را می‌پذیرد و لینک پاسخ هم فقط برای همان میزبان‌ها پذیرفته می‌شود. هر مقصد غیر-loopback حتی با flag هم رد می‌شود؛ این حالت هرگز برای محیط تولید نیست و تولید همچنان فقط HTTPS است.
+
 ## دریافت امن وب
 
 تابع `fetch_url` فقط URLهای HTTP(S) معتبر را می‌پذیرد. نام میزبان با DNS به رکوردهای A و AAAA resolve می‌شود؛ وجود حتی یک IP غیرعمومی باعث رد مقصد می‌شود و اتصال مستقیماً به IP عمومی اعتبارسنجی‌شده pin می‌شود. در HTTPS، نام میزبان اصلی برای SNI و بررسی گواهی TLS حفظ می‌شود. هر redirect از ابتدا resolve و اعتبارسنجی می‌شود.

@@ -59,3 +59,36 @@ def test_wordpress_settings_are_optional_but_must_be_complete_and_https():
             wordpress_username="api-user",
             wordpress_application_password=SecretStr("abcd efgh"),
         )
+
+
+def test_wordpress_http_loopback_only_with_explicit_flag():
+    from pydantic import SecretStr
+
+    # با flag، http فقط برای loopback پذیرفته و scheme حفظ می‌شود.
+    configured = Settings(
+        database_url=SecretStr("postgresql+psycopg://user:pass@localhost/db"),
+        wordpress_allow_insecure_loopback=True,
+        wordpress_base_url="http://localhost:8090",
+        wordpress_username="api-user",
+        wordpress_application_password=SecretStr("abcd efgh"),
+    )
+    assert configured.wordpress_base_url == "http://localhost:8090"
+
+    # بدون flag، همان آدرس رد می‌شود.
+    with pytest.raises(ValidationError):
+        Settings(
+            database_url=SecretStr("postgresql+psycopg://user:pass@localhost/db"),
+            wordpress_base_url="http://localhost:8090",
+            wordpress_username="api-user",
+            wordpress_application_password=SecretStr("abcd efgh"),
+        )
+
+    # با flag ولی مقصد غیر-loopback، باز هم رد می‌شود.
+    with pytest.raises(ValidationError):
+        Settings(
+            database_url=SecretStr("postgresql+psycopg://user:pass@localhost/db"),
+            wordpress_allow_insecure_loopback=True,
+            wordpress_base_url="http://cms.example.test",
+            wordpress_username="api-user",
+            wordpress_application_password=SecretStr("abcd efgh"),
+        )

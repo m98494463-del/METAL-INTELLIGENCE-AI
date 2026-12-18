@@ -52,8 +52,21 @@ class _RejectRedirects(HTTPRedirectHandler):
         return None
 
 
-def normalize_wordpress_base_url(value: str) -> str:
-    """آدرس نصب WordPress را فقط به‌صورت HTTPS و بدون userinfo/query قبول می‌کند."""
+# فقط برای آزمون پذیرش محلی: نصب WordPress روی میزبان loopback با HTTP ساده.
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def _is_loopback_host(hostname: str | None) -> bool:
+    return hostname is not None and hostname.lower() in _LOOPBACK_HOSTS
+
+
+def normalize_wordpress_base_url(value: str, *, allow_insecure_loopback: bool = False) -> str:
+    """آدرس نصب WordPress را به‌صورت HTTPS و بدون userinfo/query قبول می‌کند.
+
+    استثنای صریح: با ``allow_insecure_loopback=True`` آدرس ``http://`` تنها
+    برای میزبان‌های loopback (localhost/127.0.0.1/::1) پذیرفته می‌شود؛ این
+    حالت فقط برای آزمون پذیرش محلی است و هرگز برای تولید نیست.
+    """
     if not isinstance(value, str) or not value.strip():
         raise WordPressConfigurationError("WordPress base URL is required.")
     try:
@@ -62,8 +75,10 @@ def normalize_wordpress_base_url(value: str) -> str:
         _ = parts.port
     except ValueError as exc:
         raise WordPressConfigurationError("WordPress base URL is invalid.") from exc
+    scheme = parts.scheme.lower()
+    insecure_loopback = allow_insecure_loopback and scheme == "http" and _is_loopback_host(hostname)
     if (
-        parts.scheme.lower() != "https"
+        (scheme != "https" and not insecure_loopback)
         or not parts.netloc
         or not hostname
         or parts.username is not None
@@ -75,7 +90,7 @@ def normalize_wordpress_base_url(value: str) -> str:
             "WordPress base URL must be an HTTPS URL without credentials."
         )
     path = parts.path.rstrip("/")
-    return urlunsplit(("https", parts.netloc, path, "", ""))
+    return urlunsplit((scheme, parts.netloc, path, "", ""))
 
 
 class WordPressClient:
@@ -90,9 +105,14 @@ class WordPressClient:
         username: str,
         application_password: str,
         timeout: float = 15.0,
+        allow_insecure_loopback: bool = False,
         opener=None,  # injectable transport for deterministic tests
     ) -> None:
-        self.base_url = normalize_wordpress_base_url(base_url)
+        self.base_url = normalize_wordpress_base_url(
+            base_url, allow_insecure_loopback=allow_insecure_loopback
+        )
+        # در حالت loopback ناامن، لینک http:// پست نیز فقط برای میزبان loopback پذیرفته می‌شود.
+        self._allow_insecure_links = self.base_url.startswith("http://")
         if (
             not isinstance(username, str)
             or not username
@@ -138,6 +158,7 @@ class WordPressClient:
             username=effective.wordpress_username,
             application_password=effective.wordpress_application_password.get_secret_value(),
             timeout=effective.wordpress_timeout_seconds,
+            allow_insecure_loopback=effective.wordpress_allow_insecure_loopback,
         )
 
     def create_draft(
@@ -204,7 +225,18 @@ class WordPressClient:
         if status != "draft":
             raise WordPressProtocolError("WordPress did not confirm Draft status.")
         if link is not None and (
-            not isinstance(link, str) or not link.startswith("https://") or len(link) > 2048
+            not isinstance(link, str) or len(link) > 2048 or not self._link_is_acceptable(link)
         ):
             raise WordPressProtocolError("WordPress returned an invalid post URL.")
         return WordPressDraft(post_id=post_id, status=status, url=link)
+
+    def _link_is_acceptable(self, link: str) -> bool:
+        """لینک پست باید https باشد؛ در حالت loopback ناامن فقط http loopback."""
+        if link.startswith("https://"):
+            return True
+        if not self._allow_insecure_links or not link.startswith("http://"):
+            return False
+        try:
+            return _is_loopback_host(urlsplit(link).hostname)
+        except ValueError:
+            return False

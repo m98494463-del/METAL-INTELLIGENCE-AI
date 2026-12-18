@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     database_url: SecretStr
 
+    # فقط برای آزمون پذیرش محلی: اجازهٔ http:// برای میزبان‌های loopback.
+    # هرگز در محیط تولید روشن نشود؛ مقصد تولید همیشه https غیر-loopback است.
+    wordpress_allow_insecure_loopback: bool = False
     wordpress_base_url: str | None = None
     wordpress_username: str | None = None
     wordpress_application_password: SecretStr | None = None
@@ -32,7 +35,7 @@ class Settings(BaseSettings):
 
     @field_validator("wordpress_base_url")
     @classmethod
-    def validate_wordpress_base_url(cls, value: str | None) -> str | None:
+    def validate_wordpress_base_url(cls, value: str | None, info) -> str | None:  # noqa: ANN001
         if value is None or value == "":
             return None
         try:
@@ -41,8 +44,25 @@ class Settings(BaseSettings):
             _ = parts.port
         except ValueError as exc:
             raise ValueError("wordpress_base_url is invalid") from exc
+        scheme = parts.scheme.lower()
+        loopback = hostname is not None and hostname.lower() in ("localhost", "127.0.0.1", "::1")
+        # استثنای صریح و محدود: http فقط برای loopback و فقط با flag آزمون محلی.
         if (
-            parts.scheme.lower() != "https"
+            scheme == "http"
+            and bool(info.data.get("wordpress_allow_insecure_loopback"))
+            and loopback
+        ):
+            if (
+                not parts.netloc
+                or parts.username is not None
+                or parts.password is not None
+                or parts.query
+                or parts.fragment
+            ):
+                raise ValueError("wordpress_base_url must not contain credentials or query")
+            return urlunsplit(("http", parts.netloc, parts.path.rstrip("/"), "", ""))
+        if (
+            scheme != "https"
             or not parts.netloc
             or not hostname
             or parts.username is not None

@@ -143,3 +143,76 @@ def test_client_requires_server_to_confirm_draft_and_operation_id():
 
     with pytest.raises(WordPressProtocolError):
         client.create_draft(operation_id=operation_id, title="Title", content="<p>Body</p>")
+
+
+def test_insecure_loopback_base_url_requires_explicit_flag():
+    # بدون flag، http حتی برای loopback هم رد می‌شود.
+    with pytest.raises(WordPressConfigurationError):
+        WordPressClient(
+            base_url="http://localhost:8090",
+            username="api-user",
+            application_password="abcd efgh",
+            opener=FakeOpener(),
+        )
+    # با flag، فقط http loopback پذیرفته می‌شود و scheme حفظ می‌شود.
+    client = WordPressClient(
+        base_url="http://localhost:8090",
+        username="api-user",
+        application_password="abcd efgh",
+        allow_insecure_loopback=True,
+        opener=FakeOpener(),
+    )
+    assert client.base_url == "http://localhost:8090"
+
+
+def test_insecure_flag_never_accepts_non_loopback_http():
+    with pytest.raises(WordPressConfigurationError):
+        WordPressClient(
+            base_url="http://cms.example.test",
+            username="api-user",
+            application_password="abcd efgh",
+            allow_insecure_loopback=True,
+            opener=FakeOpener(),
+        )
+
+
+def test_insecure_loopback_accepts_only_loopback_http_links():
+    operation_id = uuid.uuid4()
+    opener = FakeOpener(
+        response=FakeResponse(
+            {
+                "operation_id": str(operation_id),
+                "id": 123,
+                "status": "draft",
+                "link": "http://localhost:8090/?p=123",
+            }
+        )
+    )
+    client = WordPressClient(
+        base_url="http://127.0.0.1:8090",
+        username="api-user",
+        application_password="abcd efgh",
+        allow_insecure_loopback=True,
+        opener=opener,
+    )
+    draft = client.create_draft(operation_id=operation_id, title="t", content="c")
+    assert draft.url == "http://localhost:8090/?p=123"
+
+    # در حالت امن، لینک http حتی برای loopback هم رد می‌شود.
+    secure_client = WordPressClient(
+        base_url="https://cms.example.test",
+        username="api-user",
+        application_password="abcd efgh",
+        opener=FakeOpener(
+            response=FakeResponse(
+                {
+                    "operation_id": str(operation_id),
+                    "id": 124,
+                    "status": "draft",
+                    "link": "http://localhost:8090/?p=124",
+                }
+            )
+        ),
+    )
+    with pytest.raises(WordPressProtocolError):
+        secure_client.create_draft(operation_id=operation_id, title="t", content="c")
