@@ -131,10 +131,13 @@ def test_concurrent_same_operation_creates_single_post(client: WordPressClient):
     # فقط خطاهای گذرای 500 ممکن بوده؛ 409 قطعی در هم‌زمانی یعنی باگ افزونه.
     assert all(code == "HTTP 500" for code in seen_errors), f"seen errors: {seen_errors}"
     # شمارش مستقل سمت سرور: دقیقاً یک پست با این operation_id.
+    # post list به‌طور پیش‌فرض post_status=any دارد که draft را (چون
+    # exclude_from_search=true است) مستثنا می‌کند؛ پس وضعیت صریح می‌دهیم.
     ids = _wpcli(
         "post",
         "list",
         "--post_type=post",
+        "--post_status=draft",
         "--meta_key=_metal_intelligence_operation_id",
         f"--meta_value={operation_id}",
         "--field=ids",
