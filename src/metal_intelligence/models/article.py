@@ -18,6 +18,10 @@ from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from metal_intelligence.db.base import Base
 
+# Article.status tracks the ingestion/extraction lifecycle, not WordPress state.
+# Creating a WordPress Draft leaves Article.status="extracted"; the external
+# operation lifecycle is tracked independently by WordPressPublication.status.
+# "published" is reserved for an explicitly confirmed public publication.
 ARTICLE_STATUSES = ("new", "extracted", "published")
 REVIEW_STATUSES = ("pending", "approved", "rejected")
 # مبنای حقوقی انتشار؛ فقط برای تأیید معنا دارد و در رد باید تهی بماند.
