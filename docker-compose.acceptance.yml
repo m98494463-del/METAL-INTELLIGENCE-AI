@@ -43,6 +43,13 @@ services:
     user: "33:33"
     entrypoint: wp
     command: "--info"
+    environment:
+      # اگر wp-config.php هنوز توسط کانتینر WordPress ساخته نشده باشد،
+      # wp-cli با همین مقادیر پیکربندی را می‌سازد؛ میزبان باید db باشد.
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: acceptance-db-password
+      WORDPRESS_DB_NAME: wordpress
     volumes:
       - wp_data:/var/www/html
       - ./wordpress-plugin/metal-intelligence-idempotency:/var/www/html/wp-content/plugins/metal-intelligence-idempotency

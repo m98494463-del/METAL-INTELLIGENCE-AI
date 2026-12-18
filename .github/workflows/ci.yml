@@ -81,10 +81,12 @@ jobs:
         run: docker compose -f docker-compose.acceptance.yml up -d --wait wordpress
       - name: نصب WordPress و فعال‌سازی افزونه
         run: |
+          # انتظار برای آماده‌شدن هسته و wp-config.php (کپی حجم wp_data کامل شود).
           for i in $(seq 1 60); do
-            if curl -sf http://localhost:8090/wp-login.php > /dev/null; then break; fi
+            if docker compose -f docker-compose.acceptance.yml run --rm wpcli core version > /dev/null 2>&1; then break; fi
             sleep 2
           done
+          docker compose -f docker-compose.acceptance.yml run --rm wpcli core version
           docker compose -f docker-compose.acceptance.yml run --rm wpcli core install \
             --url=http://localhost:8090 \
             --title="Metal Intelligence Acceptance" \
