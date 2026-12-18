@@ -51,23 +51,26 @@ def client() -> WordPressClient:
     )
 
 
-def _wpcli(*args: str) -> str:
-    """یک فرمان wp-cli روی کانتینر WordPress اجرا می‌کند."""
-    if not WPCLI_COMMAND:
-        pytest.skip("METAL_AI_ACCEPTANCE_WPCLI تنظیم نشده است")
+def _wpcli_ok(*args: str) -> tuple[bool, str, str]:
+    """فرمان wp-cli بدون raise؛ خروجی: (موفقیت، stdout، stderr)."""
     result = subprocess.run(
-        # فرم «--url=مقدار» اجباری است؛ پارسر wp-cli مقدار فاصله‌دار بعد از
-        # فلگ سراسری را مصرف نمی‌کند و آن را آرگومان موضعی می‌گیرد.
         WPCLI_COMMAND.split() + [f"--url={BASE_URL}"] + list(args),
         capture_output=True,
         text=True,
     )
-    if result.returncode != 0:
+    return result.returncode == 0, result.stdout.strip(), result.stderr.strip()
+
+
+def _wpcli(*args: str) -> str:
+    """یک فرمان wp-cli روی کانتینر WordPress اجرا می‌کند."""
+    if not WPCLI_COMMAND:
+        pytest.skip("METAL_AI_ACCEPTANCE_WPCLI تنظیم نشده است")
+    ok, stdout, stderr = _wpcli_ok(*args)
+    if not ok:
         raise AssertionError(
-            f"wp-cli failed ({result.returncode}): {args} | "
-            f"stdout: {result.stdout.strip()[:1500]} | stderr: {result.stderr.strip()[:1500]}"
+            f"wp-cli failed: {args} | stdout: {stdout[:1500]} | stderr: {stderr[:1500]}"
         )
-    return result.stdout.strip()
+    return stdout
 
 
 def test_creates_real_draft(client: WordPressClient):
@@ -130,21 +133,25 @@ def test_concurrent_same_operation_creates_single_post(client: WordPressClient):
     assert len(set(post_ids)) == 1, f"seen errors: {seen_errors}"
     # فقط خطاهای گذرای 500 ممکن بوده؛ 409 قطعی در هم‌زمانی یعنی باگ افزونه.
     assert all(code == "HTTP 500" for code in seen_errors), f"seen errors: {seen_errors}"
-    # شمارش مستقل سمت سرور با کوئری مستقیم SQL (مستقل از WP_Query):
-    # دقیقاً یک پست باید با این operation_id نگاشت شده باشد.
-    prefix = _wpcli("db", "prefix").strip()
-    count_raw = _wpcli(
-        "db",
-        "query",
-        "--skip-column-names",
-        f"SELECT COUNT(*) FROM {prefix}posts p "
-        f"INNER JOIN {prefix}postmeta m ON m.post_id = p.ID "
-        f"WHERE m.meta_key = '_metal_intelligence_operation_id' "
-        f"AND m.meta_value = '{operation_id}'",
-    )
-    assert count_raw.strip() == "1", (
-        f"mapped-post SQL count: {count_raw!r}; draft post ids: "
-        f"{_wpcli('post', 'list', '--post_type=post', '--post_status=draft', '--format=ids')!r}"
+    # شمارش مستقل سمت سرور: دقیقاً یک پست باید این operation_id را در متا داشته باشد.
+    # (کلاینت mysql در ایمیج wp-cli در دسترس نیست؛ متا تک‌تک پست‌ها بررسی می‌شود.)
+    target = str(next(iter(set(post_ids))))
+    all_ids = _wpcli(
+        "post",
+        "list",
+        "--post_type=post",
+        "--post_status=draft,publish,pending,private,future",
+        "--format=ids",
+    ).split()
+    matched = []
+    for post_id in all_ids:
+        ok, meta, _stderr = _wpcli_ok(
+            "post", "meta", "get", post_id, "_metal_intelligence_operation_id"
+        )
+        if ok and meta == str(operation_id):
+            matched.append(post_id)
+    assert matched == [target], (
+        f"posts mapped to operation: {matched}; expected [{target}]; all post ids: {all_ids}"
     )
 
 
