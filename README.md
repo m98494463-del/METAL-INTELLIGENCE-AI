@@ -123,7 +123,7 @@ APP_PASSWORD=$(docker compose -f docker-compose.acceptance.yml run --rm wpcli --
 export METAL_AI_ACCEPTANCE_BASE_URL=http://localhost:8090
 export METAL_AI_ACCEPTANCE_USERNAME=metal-ai
 export METAL_AI_ACCEPTANCE_APPLICATION_PASSWORD="$APP_PASSWORD"
-export METAL_AI_ACCEPTANCE_WPCLI="docker compose -f docker-compose.acceptance.yml exec -T wpcli"
+export METAL_AI_ACCEPTANCE_WPCLI="docker compose -f docker-compose.acceptance.yml run --rm wpcli"
 uv run --locked pytest -q tests/acceptance
 ~~~
 

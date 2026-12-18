@@ -109,7 +109,7 @@ jobs:
             echo "METAL_AI_ACCEPTANCE_BASE_URL=http://localhost:8090"
             echo "METAL_AI_ACCEPTANCE_USERNAME=metal-ai"
             echo "METAL_AI_ACCEPTANCE_APPLICATION_PASSWORD=${APP_PASSWORD}"
-            echo "METAL_AI_ACCEPTANCE_WPCLI=docker compose -f docker-compose.acceptance.yml exec -T wpcli"
+            echo "METAL_AI_ACCEPTANCE_WPCLI=docker compose -f docker-compose.acceptance.yml run --rm wpcli"
           } >> "$GITHUB_ENV"
       - name: بررسی دسترسی endpoint
         run: |

@@ -64,6 +64,20 @@ def _wpcli(*args: str) -> str:
     return result.stdout.strip()
 
 
+def _create_with_retry(client: WordPressClient, operation_id: uuid.UUID, title: str) -> int:
+    """طبق قرارداد افزونه، خطای ۵۰۰ گذراست و با همان operation_id تکرار می‌شود."""
+    for attempt in range(5):
+        try:
+            draft = client.create_draft(
+                operation_id=operation_id, title=title, content="<p>Concurrent attempt.</p>"
+            )
+            return draft.post_id
+        except WordPressHTTPError as exc:
+            if exc.status_code != 500 or attempt == 4:
+                raise
+    raise AssertionError("unreachable")
+
+
 def test_creates_real_draft(client: WordPressClient):
     draft = client.create_draft(
         operation_id=uuid.uuid4(),
@@ -98,12 +112,7 @@ def test_concurrent_same_operation_creates_single_post(client: WordPressClient):
     operation_id = uuid.uuid4()
 
     def _create(_: int) -> int:
-        draft = client.create_draft(
-            operation_id=operation_id,
-            title="Acceptance: concurrent single post",
-            content="<p>Concurrent attempt.</p>",
-        )
-        return draft.post_id
+        return _create_with_retry(client, operation_id, "Acceptance: concurrent single post")
 
     with ThreadPoolExecutor(max_workers=6) as executor:
         post_ids = list(executor.map(_create, range(6)))
