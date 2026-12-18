@@ -31,6 +31,15 @@ class PublicationNotFoundError(PublicationError):
     """رکورد عملیات انتشار پس از درخواست پیدا نشد."""
 
 
+class InvalidPublicationRequestError(PublicationError):
+    """درخواست انتشار هرگز معتبر نخواهد بود.
+
+    برخلاف خطاهای انتقال، retry نتیجهٔ متفاوتی ندارد: دادهٔ خود مقاله
+    (مثلاً محتوای بیش از حد بزرگ) از حدود endpoint بیرون می‌زند. رکورد
+    عملیات در وضعیت failed ثبت می‌شود تا در حلقهٔ creating گیر نکند.
+    """
+
+
 @dataclass(frozen=True)
 class PublicationResult:
     article_id: uuid.UUID
@@ -110,8 +119,19 @@ def create_wordpress_draft(
 
             publication_id = publication.id
             operation_id = publication.operation_id
-            title = article.title or article.url
+            # عنوان جایگزین (URL) می‌تواند تا ۲۰۴۸ نویسه باشد؛ client سقف ۵۰۰
+            # را اعمال می‌کند، پس پیش از ساخت رکورد کوتاه می‌شود تا درخواست
+            # هرگز به‌خاطر عنوان نامعتبر در حلقهٔ creating گیر نکند.
+            title = (article.title or article.url)[:500]
             content = _render_safe_content(article)
+            # اعتبارسنجی قطعی پیش از ثبت رکورد عملیات: اگر محتوای escape‌شده
+            # از سقف endpoint بگذرد، هیچ retryای نتیجه را عوض نمی‌کند.
+            if not title.strip():
+                raise InvalidPublicationRequestError("Publication title would be empty.")
+            if len(content) > 2_000_000:
+                raise InvalidPublicationRequestError(
+                    "Rendered article content exceeds the WordPress endpoint limit."
+                )
 
     try:
         draft: WordPressDraft = client.create_draft(
@@ -135,6 +155,18 @@ def create_wordpress_draft(
                     publication.status = state
                     publication.last_error = error_code[:200]
         raise
+    except ValueError as exc:
+        # دفاع در برابر validation داخلی client: این خطا قطعی است، نه گذرا؛
+        # رکورد باید از وضعیت creating خارج و failed ثبت شود.
+        with session_factory() as session:
+            with session.begin():
+                publication = session.get(WordPressPublication, publication_id)
+                if publication is not None:
+                    publication.status = "failed"
+                    publication.last_error = "invalid_request"
+        raise InvalidPublicationRequestError(
+            "WordPress client rejected the publication request as invalid."
+        ) from exc
 
     with session_factory() as session:
         with session.begin():

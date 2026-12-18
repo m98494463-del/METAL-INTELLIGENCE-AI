@@ -20,6 +20,18 @@ from metal_intelligence.db.base import Base
 
 ARTICLE_STATUSES = ("new", "extracted", "published")
 REVIEW_STATUSES = ("pending", "approved", "rejected")
+# مبنای حقوقی انتشار؛ فقط برای تأیید معنا دارد و در رد باید تهی بماند.
+LEGAL_BASES = ("licensed", "permission", "fair_use", "public_domain", "excerpt_only")
+_LEGAL_BASIS_SQL = ", ".join(f"'{basis}'" for basis in LEGAL_BASES)
+# تأیید بدون مبنای حقوقی معتبر مجاز نیست: بازبینی باید محتوایی «و» حقوقی باشد.
+_REVIEW_ATTRIBUTION_CHECK = (
+    "(review_status = 'pending' AND reviewed_by IS NULL AND reviewed_at IS NULL "
+    "AND legal_basis IS NULL) OR "
+    "(review_status = 'rejected' AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL "
+    "AND legal_basis IS NULL) OR "
+    "(review_status = 'approved' AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL "
+    "AND legal_basis IS NOT NULL)"
+)
 
 
 class Article(Base):
@@ -40,10 +52,12 @@ class Article(Base):
             name="article_review_status",
         ),
         CheckConstraint(
-            "((review_status = 'pending' AND reviewed_by IS NULL AND reviewed_at IS NULL) "
-            "OR (review_status IN ('approved', 'rejected') "
-            "AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL))",
+            _REVIEW_ATTRIBUTION_CHECK,
             name="article_review_attribution",
+        ),
+        CheckConstraint(
+            f"legal_basis IS NULL OR legal_basis IN ({_LEGAL_BASIS_SQL})",
+            name="article_legal_basis",
         ),
     )
 
@@ -67,6 +81,7 @@ class Article(Base):
     )
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    legal_basis: Mapped[str | None] = mapped_column(String(50), nullable=True)
     fetched_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

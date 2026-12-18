@@ -59,6 +59,10 @@ cp .env.example .env
 | تست‌ها | uv run --locked pytest -q |
 | اجرای یک دور Worker | uv run --locked python -m metal_intelligence worker-once |
 | اجرای Worker با سقف منابع | uv run --locked python -m metal_intelligence worker-once --limit 10 |
+| ثبت یا فعال‌سازی بازبین | uv run --locked python -m metal_intelligence reviewer-register --issuer <issuer> --subject <subject> --display-name <name> |
+| ثبت تصمیم بازبینی | uv run --locked python -m metal_intelligence review --article-id <uuid> --issuer <issuer> --subject <subject> --decision approve --legal-basis licensed |
+| رد مقاله (note اجباری) | uv run --locked python -m metal_intelligence review --article-id <uuid> --issuer <issuer> --subject <subject> --decision reject --note <دلیل> |
+| ایجاد WordPress Draft | uv run --locked python -m metal_intelligence publish-draft --article-id <uuid> |
 
 ## استخراج محتوا و Worker
 
@@ -70,7 +74,9 @@ Worker منابع فعال را دریافت و مقاله را در جدول `a
 
 وضعیت بازبینی مستقل از وضعیت استخراج مقاله است. `review_status` فقط یکی از `pending`، `approved` یا `rejected` است. برای هر تصمیم، هویت بازبین از ترکیب `issuer` و `subject` یک ارائه‌دهندهٔ هویت معتبر در جدول `reviewers` resolve می‌شود و رویداد آن در `article_review_events` ثبت می‌گردد.
 
-`VerifiedReviewerIdentity` فقط باید در لایهٔ مورداعتماد برنامه از claims توکن امضاشده و اعتبارسنجی‌شده ساخته شود. این مخزن در حال حاضر یک سرویس دامنه فراهم می‌کند، نه سامانهٔ ورود یا صفحهٔ مدیریت بازبین؛ قبل از قرار دادن این سرویس پشت HTTP عمومی، احراز هویت و مجوزدهی بالادستی باید پیاده‌سازی و آزموده شود. بازبین‌ها باید از مسیر مدیریتی مورداعتماد در جدول `reviewers` provision شوند.
+`VerifiedReviewerIdentity` فقط باید در لایهٔ مورداعتماد برنامه از claims توکن امضاشده و اعتبارسنجی‌شده ساخته شود. فرمان‌های `reviewer-register` و `review` نقطهٔ ورود اپراتور هستند و جانشین احراز هویت کاربر نهایی نیستند؛ مسئولیت صحت `issuer` و `subject` با اپراتور اجراکننده است. قبل از قرار دادن این سرویس پشت HTTP عمومی، احراز هویت و مجوزدهی بالادستی باید پیاده‌سازی و آزموده شود.
+
+تأیید یک مقاله بدون اعلام مبنای حقوقی پذیرفته نمی‌شود. `legal_basis` باید یکی از `licensed`، `permission`، `fair_use`، `public_domain` یا `excerpt_only` باشد؛ در سطح دیتابیس نیز constraint تأیید بدون مبنای حقوقی و رد همراه با مبنای حقوقی را رد می‌کند و مقدار در رویداد ممیزی هم ثبت می‌شود.
 
 تنظیمات WordPress اختیاری‌اند و از Environment خوانده می‌شوند:
 
@@ -88,6 +94,8 @@ Application Password فقط روی HTTPS استفاده می‌شود. کلای�
 برای نصب، پوشهٔ افزونه را در `wp-content/plugins` قرار دهید و آن را در پنل WordPress فعال کنید. افزونه جدول خودش را با InnoDB می‌سازد و پیش از هر درخواست موتور ذخیره‌سازی `wp_posts`، `wp_postmeta` و جدول افزونه را بررسی می‌کند؛ اگر هرکدام InnoDB نباشد یا قابل‌بررسی نباشد، endpoint با خطای امن متوقف می‌شود. برای Application Password یک کاربر اختصاصی با حداقل مجوز لازم بسازید. جزئیات قرارداد endpoint و محدودیت تراکنش در `wordpress-plugin/README.md` آمده است.
 
 عملیات هر مقاله در جدول `wordpress_publications` ثبت می‌شود. `operation_id` در retryها ثابت می‌ماند. timeout یا پاسخ مبهم به وضعیت `uncertain` می‌رود و درخواست بعدی با همان شناسه به endpoint idempotent ارسال می‌شود. موفقیت فقط وقتی ثبت می‌شود که WordPress شناسهٔ پست و وضعیت `draft` را تأیید کند.
+
+درخواست‌هایی که هرگز معتبر نخواهند بود (عنوان خالی، محتوای escape‌شدهٔ بیش از ۲ میلیون نویسه) پیش از ساخت رکورد عملیات با `InvalidPublicationRequestError` رد می‌شوند؛ رکوردی در وضعیت `creating` باقی نمی‌ماند و retry بی‌فایده انجام نمی‌شود. عنوان جایگزین (URL) نیز به سقف ۵۰۰ نویسهٔ endpoint کوتاه می‌شود.
 
 فعال‌سازی افزونه روی WordPress واقعی، provision بازبین‌ها، اتصال به ارائه‌دهندهٔ هویت و آزمون end-to-end در محیط آزمایشی، مراحل استقرار هستند و با تست‌های محلی/CI جایگزین نمی‌شوند.
 

@@ -60,6 +60,8 @@ class ArticleReviewEvent(Base):
     previous_status: Mapped[str] = mapped_column(String(20), nullable=False)
     decision: Mapped[str] = mapped_column(String(20), nullable=False)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # مبنای حقوقی اعلام‌شده در لحظهٔ تأیید؛ برای ممیزی جدا از رکورد مقاله نگه داشته می‌شود.
+    legal_basis: Mapped[str | None] = mapped_column(String(50), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

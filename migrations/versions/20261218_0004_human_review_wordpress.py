@@ -39,6 +39,7 @@ def upgrade() -> None:
     op.add_column("articles", sa.Column("reviewed_by", sa.Uuid(as_uuid=True), nullable=True))
     op.add_column("articles", sa.Column("reviewed_at", sa.DateTime(timezone=True), nullable=True))
     op.add_column("articles", sa.Column("review_note", sa.Text(), nullable=True))
+    op.add_column("articles", sa.Column("legal_basis", sa.String(length=50), nullable=True))
     op.create_foreign_key(
         op.f("fk_articles_reviewed_by_reviewers"),
         "articles",
@@ -55,9 +56,18 @@ def upgrade() -> None:
     op.create_check_constraint(
         op.f("ck_articles_article_review_attribution"),
         "articles",
-        "((review_status = 'pending' AND reviewed_by IS NULL AND reviewed_at IS NULL) "
-        "OR (review_status IN ('approved', 'rejected') "
-        "AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL))",
+        "(review_status = 'pending' AND reviewed_by IS NULL AND reviewed_at IS NULL "
+        "AND legal_basis IS NULL) OR "
+        "(review_status = 'rejected' AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL "
+        "AND legal_basis IS NULL) OR "
+        "(review_status = 'approved' AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL "
+        "AND legal_basis IS NOT NULL)",
+    )
+    op.create_check_constraint(
+        op.f("ck_articles_article_legal_basis"),
+        "articles",
+        "legal_basis IS NULL OR legal_basis IN "
+        "('licensed', 'permission', 'fair_use', 'public_domain', 'excerpt_only')",
     )
     op.create_index("ix_articles_review_status", "articles", ["review_status"], unique=False)
 
@@ -69,6 +79,7 @@ def upgrade() -> None:
         sa.Column("previous_status", sa.String(length=20), nullable=False),
         sa.Column("decision", sa.String(length=20), nullable=False),
         sa.Column("note", sa.Text(), nullable=True),
+        sa.Column("legal_basis", sa.String(length=50), nullable=True),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),
@@ -156,10 +167,12 @@ def downgrade() -> None:
     op.drop_index("ix_article_review_events_article_id", table_name="article_review_events")
     op.drop_table("article_review_events")
     op.drop_index("ix_articles_review_status", table_name="articles")
+    op.drop_constraint(op.f("ck_articles_article_legal_basis"), "articles", type_="check")
     op.drop_constraint(op.f("ck_articles_article_review_attribution"), "articles", type_="check")
     op.drop_constraint(op.f("ck_articles_article_review_status"), "articles", type_="check")
     op.drop_constraint(op.f("fk_articles_reviewed_by_reviewers"), "articles", type_="foreignkey")
     op.drop_column("articles", "review_note")
+    op.drop_column("articles", "legal_basis")
     op.drop_column("articles", "reviewed_at")
     op.drop_column("articles", "reviewed_by")
     op.drop_column("articles", "review_status")

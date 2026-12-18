@@ -15,7 +15,7 @@ from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from metal_intelligence.models import Article, ArticleReviewEvent, Reviewer
+from metal_intelligence.models import LEGAL_BASES, Article, ArticleReviewEvent, Reviewer
 
 ReviewDecision = Literal["approved", "rejected"]
 
@@ -54,6 +54,56 @@ class ReviewResult:
     reviewer_id: uuid.UUID
     decision: ReviewDecision
     reviewed_at: datetime
+    legal_basis: str | None = None
+
+
+def register_reviewer(
+    session_factory: sessionmaker[Session],
+    *,
+    issuer: str,
+    subject: str,
+    display_name: str,
+) -> Reviewer:
+    """بازبین را از claims تأییدشدهٔ ارائه‌دهندهٔ هویت ثبت یا دوباره فعال می‌کند.
+
+    ثبت بازبین عملیات اپراتور سیستم است (نه عملیات عمومی کاربران). اگر
+    ترکیب issuer/subject قبلاً ثبت شده باشد، نام نمایشی به‌روزرسانی و
+    بازبین دوباره فعال می‌شود؛ هیچ بازبین تکراری ساخته نمی‌شود.
+    """
+    normalized_issuer = issuer.strip()
+    normalized_subject = subject.strip()
+    normalized_display_name = display_name.strip()
+    if not normalized_issuer or not normalized_subject:
+        raise ValueError("registering a reviewer requires issuer and subject.")
+    if not normalized_display_name:
+        raise ValueError("registering a reviewer requires a display name.")
+    if len(normalized_issuer) > 255 or len(normalized_subject) > 255:
+        raise ValueError("issuer and subject must not exceed 255 characters.")
+    if len(normalized_display_name) > 200:
+        raise ValueError("display_name must not exceed 200 characters.")
+
+    with session_factory() as session:
+        with session.begin():
+            reviewer = session.scalar(
+                select(Reviewer).where(
+                    Reviewer.identity_provider == normalized_issuer,
+                    Reviewer.subject == normalized_subject,
+                )
+            )
+            if reviewer is None:
+                reviewer = Reviewer(
+                    identity_provider=normalized_issuer,
+                    subject=normalized_subject,
+                    display_name=normalized_display_name,
+                )
+                session.add(reviewer)
+                session.flush()
+            else:
+                reviewer.display_name = normalized_display_name
+                reviewer.is_active = True
+            session.flush()
+            session.refresh(reviewer)
+            return reviewer
 
 
 def decide_article_review(
@@ -63,16 +113,29 @@ def decide_article_review(
     identity: VerifiedReviewerIdentity,
     decision: ReviewDecision,
     note: str | None = None,
+    legal_basis: str | None = None,
 ) -> ReviewResult:
     """تصمیم نهایی بازبین را ثبت و رویداد ممیزی متناظر را ایجاد می‌کند.
 
     تصمیم نهایی هر مقاله فقط یک بار ثبت می‌شود. برای بازبینی مجدد باید یک
     گردش‌کار صریح جداگانه طراحی شود؛ فراخوانی تکراری این تابع تصمیم را عوض نمی‌کند.
+    تأیید بدون اعلام مبنای حقوقی پذیرفته نمی‌شود: بازبینی باید محتوایی «و»
+    حقوقی باشد، چون متن کامل مقالهٔ شخص ثالث به WordPress می‌رود.
     """
     if decision not in {"approved", "rejected"}:
         raise ValueError("decision must be 'approved' or 'rejected'.")
     if not identity.issuer.strip() or not identity.subject.strip():
         raise ValueError("verified reviewer identity requires issuer and subject.")
+
+    normalized_legal_basis = legal_basis.strip() if legal_basis is not None else None
+    if decision == "approved":
+        if normalized_legal_basis is None:
+            raise ValueError("an approval requires a legal basis for publishing.")
+        if normalized_legal_basis not in LEGAL_BASES:
+            raise ValueError(f"legal basis must be one of: {', '.join(LEGAL_BASES)}.")
+    else:
+        # در رد، مبنای حقوقی معنایی ندارد و ثبت نمی‌شود.
+        normalized_legal_basis = None
 
     normalized_note = note.strip() if note is not None else None
     if normalized_note == "":
@@ -114,6 +177,7 @@ def decide_article_review(
             article.reviewed_by = reviewer.id
             article.reviewed_at = reviewed_at
             article.review_note = normalized_note
+            article.legal_basis = normalized_legal_basis
             session.add(
                 ArticleReviewEvent(
                     article_id=article.id,
@@ -121,6 +185,7 @@ def decide_article_review(
                     previous_status=previous_status,
                     decision=decision,
                     note=normalized_note,
+                    legal_basis=normalized_legal_basis,
                 )
             )
             session.flush()
@@ -129,6 +194,7 @@ def decide_article_review(
                 reviewer_id=reviewer.id,
                 decision=decision,
                 reviewed_at=reviewed_at,
+                legal_basis=normalized_legal_basis,
             )
 
     return result

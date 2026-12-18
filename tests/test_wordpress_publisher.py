@@ -11,6 +11,7 @@ from metal_intelligence.models import Article, Reviewer, Source, WordPressPublic
 from metal_intelligence.wordpress.client import WordPressDraft, WordPressTransportError
 from metal_intelligence.wordpress.publisher import (
     ArticleNotApprovedError,
+    InvalidPublicationRequestError,
     create_wordpress_draft,
 )
 
@@ -51,6 +52,7 @@ def create_article(session_factory, review_status="approved"):
             extracted_text="Paragraph <script>alert(1)</script>.\n\nSecond paragraph.",
             status="extracted",
             review_status=review_status,
+            legal_basis="licensed" if review_status == "approved" else None,
             reviewed_by=reviewer.id if review_status != "pending" else None,
             reviewed_at=None if review_status == "pending" else datetime.now(UTC),
             review_note="Rejected by reviewer." if review_status == "rejected" else None,
@@ -132,3 +134,55 @@ def test_uncertain_retry_reuses_same_operation_id(session_factory):
         publication = session.scalar(select(WordPressPublication))
         assert publication.status == "created"
         assert publication.attempt_count == 2
+
+
+def test_oversized_content_fails_without_creating_operation_record(session_factory):
+    article_id = create_article(session_factory)
+    with session_factory() as session:
+        article = session.get(Article, article_id)
+        # پس از escape (&amp;) از سقف ۲ میلیون نویسهٔ endpoint می‌گذرد.
+        article.extracted_text = "&" * 1_500_000
+        session.commit()
+    client = SuccessfulClient()
+
+    with pytest.raises(InvalidPublicationRequestError):
+        create_wordpress_draft(session_factory, article_id=article_id, client=client)
+
+    assert client.calls == []
+    with session_factory() as session:
+        # رکورد عملیات ساخته نمی‌شود تا در حلقهٔ creating گیر نکند.
+        assert session.scalars(select(WordPressPublication)).all() == []
+
+
+def test_url_fallback_title_is_truncated_to_endpoint_limit(session_factory):
+    long_url = "https://example.com/" + "p" * 1000
+    with session_factory() as session:
+        source = Source(name="Mining News", url="https://example.com/feed")
+        reviewer = Reviewer(
+            identity_provider="https://identity.example.test",
+            subject="reviewer-url",
+            display_name="Reviewer",
+        )
+        session.add_all([source, reviewer])
+        session.flush()
+        article = Article(
+            source_id=source.id,
+            requested_url=long_url,
+            url=long_url,
+            title=None,
+            extracted_text="A paragraph.",
+            status="extracted",
+            review_status="approved",
+            legal_basis="licensed",
+            reviewed_by=reviewer.id,
+            reviewed_at=datetime.now(UTC),
+        )
+        session.add(article)
+        session.commit()
+        article_id = article.id
+    client = SuccessfulClient()
+
+    create_wordpress_draft(session_factory, article_id=article_id, client=client)
+
+    title = client.calls[0][1]
+    assert 0 < len(title) <= 500
