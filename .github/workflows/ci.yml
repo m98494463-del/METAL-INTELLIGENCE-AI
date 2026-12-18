@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   test:
+    needs: acceptance
+    if: always()
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -31,6 +33,14 @@ jobs:
       METAL_AI_DATABASE_URL: postgresql+psycopg://metal_ai:ci-only-password@localhost:5432/metal_intelligence
       TEST_DATABASE_URL: postgresql+psycopg://metal_ai:ci-only-password@localhost:5432/metal_intelligence
     steps:
+      - name: الزام موفقیت آزمون پذیرش WordPress/MySQL
+        env:
+          ACCEPTANCE_RESULT: ${{ needs.acceptance.result }}
+        run: |
+          if [ "$ACCEPTANCE_RESULT" != "success" ]; then
+            echo "WordPress/MySQL acceptance job did not succeed: $ACCEPTANCE_RESULT"
+            exit 1
+          fi
       - name: دریافت کد
         uses: actions/checkout@v4
       - name: آماده‌سازی Python
@@ -72,3 +82,63 @@ jobs:
       - name: بررسی نحوی افزونهٔ WordPress
         run: |
           php -l wordpress-plugin/metal-intelligence-idempotency/metal-intelligence-idempotency.php
+  acceptance:
+    runs-on: ubuntu-latest
+    steps:
+      - name: دریافت کد
+        uses: actions/checkout@v4
+      - name: راه‌اندازی WordPress و MySQL
+        run: docker compose -f docker-compose.acceptance.yml up -d --wait wordpress
+      - name: نصب WordPress و فعال‌سازی افزونه
+        run: |
+          # انتظار برای آماده‌شدن هسته و wp-config.php (کپی حجم wp_data کامل شود).
+          for i in $(seq 1 60); do
+            if docker compose -f docker-compose.acceptance.yml run --rm wpcli core version > /dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          docker compose -f docker-compose.acceptance.yml run --rm wpcli core version
+          docker compose -f docker-compose.acceptance.yml run --rm wpcli core install \
+            --url=http://127.0.0.1:8090 \
+            --title="Metal Intelligence Acceptance" \
+            --admin_user=metal-ai \
+            --admin_password=acceptance-only-password \
+            --admin_email=metal-ai@example.test \
+            --skip-email
+          docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 \
+            plugin activate metal-intelligence-idempotency
+          # ساخت /wp-json/ بدون rewrite rule کار نمی‌کند؛ ساختار پیوند یکتا تنظیم می‌شود.
+          docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 \
+            rewrite structure '/%postname%/'
+          docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 \
+            rewrite flush --hard
+          APP_PASSWORD=$(docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 \
+            user application-password create metal-ai acceptance --porcelain)
+          # رمز آزمون در لاگ‌های CI ماسک می‌شود.
+          echo "::add-mask::${APP_PASSWORD}"
+          {
+            echo "METAL_AI_ACCEPTANCE_BASE_URL=http://127.0.0.1:8090"
+            echo "METAL_AI_ACCEPTANCE_USERNAME=metal-ai"
+            echo "METAL_AI_ACCEPTANCE_APPLICATION_PASSWORD=${APP_PASSWORD}"
+            echo "METAL_AI_ACCEPTANCE_WPCLI=docker compose -f docker-compose.acceptance.yml run --rm wpcli"
+          } >> "$GITHUB_ENV"
+      - name: آماده‌سازی Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: نصب uv و وابستگی‌های قفل‌شده
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install uv==0.13.17
+          uv sync --locked --extra dev
+      - name: اجرای آزمون پذیرش روی WordPress واقعی
+        run: uv run --locked pytest -q tests/acceptance
+      - name: لاگ خطای WordPress (فقط در شکست)
+        if: failure()
+        run: |
+          docker compose -f docker-compose.acceptance.yml run --rm wpcli eval '
+            $path = WP_CONTENT_DIR . "/debug.log";
+            if (file_exists($path)) { echo file_get_contents($path); } else { echo "no debug.log"; }
+          ' | tail -c 3000 || true
+          echo "--- apache/wordpress container logs ---"
+          docker compose -f docker-compose.acceptance.yml logs --tail=150 wordpress 2>&1 | tail -150 || true

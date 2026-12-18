@@ -91,7 +91,7 @@ METAL_AI_WORDPRESS_APPLICATION_PASSWORD=xxxx xxxx xxxx xxxx xxxx xxxx
 METAL_AI_WORDPRESS_TIMEOUT_SECONDS=15
 ~~~
 
-Application Password فقط روی HTTPS استفاده می‌شود. کلاینت redirect را دنبال نمی‌کند، بدنهٔ پاسخ را به اندازهٔ محدود می‌خواند و هیچ header یا credentialای را در خطاها و لاگ‌ها افشا نمی‌کند. متد کلاینت فقط `operation_id`، عنوان و محتوا می‌پذیرد؛ فیلد status از سمت برنامه قابل تعیین نیست.
+در محیط عملیاتی Application Password فقط روی HTTPS استفاده می‌شود. کلاینت redirect را دنبال نمی‌کند، بدنهٔ پاسخ را به اندازهٔ محدود می‌خواند و هیچ header یا credentialای را در خطاها و لاگ‌ها افشا نمی‌کند. متد کلاینت فقط `operation_id`، عنوان و محتوا می‌پذیرد؛ فیلد status از سمت برنامه قابل تعیین نیست.
 
 برای جلوگیری از Draft تکراری پس از timeout، این پروژه به افزونهٔ همراه مخزن نیاز دارد: `wordpress-plugin/metal-intelligence-idempotency`. افزونه endpoint اختصاصی `/wp-json/metal-intelligence/v1/drafts` را فراهم می‌کند، `operation_id` را در جدول دارای کلید اصلی یکتا ثبت می‌کند و ساخت پست، meta و نگاشت عملیات را در یک تراکنش دیتابیس انجام می‌دهد. افزونه وضعیت پست را در سمت سرور به `draft` محدود می‌کند؛ کلاینت عمومی `/wp/v2/posts` به‌عنوان مسیر جایگزین استفاده نمی‌شود.
 
@@ -107,6 +107,30 @@ Application Password فقط روی HTTPS استفاده می‌شود. کلای�
 
 فعال‌سازی افزونه روی WordPress واقعی، provision بازبین‌ها، اتصال به ارائه‌دهندهٔ هویت و آزمون end-to-end در محیط آزمایشی، مراحل استقرار هستند و با تست‌های محلی/CI جایگزین نمی‌شوند.
 
+## آزمون پذیرش WordPress/MySQL
+
+پشتهٔ آزمون پذیرش در `docker-compose.acceptance.yml` است: MySQL 8، WordPress با افزونهٔ `metal-intelligence-idempotency` (سوارشده از مخزن) و wp-cli. سناریوها در `tests/acceptance/test_wordpress_acceptance.py` هستند: ساخت Draft واقعی، retry با همان `operation_id` برگرداندن همان پست، درخواست‌های هم‌زمان فقط یک پست می‌سازند، تغییر وضعیت پست سمت سرور به 409 قطعی می‌رسد و پس از بازگرداندن وضعیت همان پست بازیابی می‌شود، و `operation_id` نامعتبر با 400 رد می‌شود.
+
+اجرای محلی (روی هر ماشین دارای Docker):
+
+~~~bash
+docker compose -f docker-compose.acceptance.yml up -d --wait wordpress
+docker compose -f docker-compose.acceptance.yml run --rm wpcli core install --url=http://127.0.0.1:8090 --title=Acceptance --admin_user=metal-ai --admin_password=acceptance-only-password --admin_email=metal-ai@example.test --skip-email
+docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 plugin activate metal-intelligence-idempotency
+docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 rewrite structure '/%postname%/'
+docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 rewrite flush --hard
+APP_PASSWORD=$(docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 user application-password create metal-ai acceptance --porcelain)
+export METAL_AI_ACCEPTANCE_BASE_URL=http://127.0.0.1:8090
+export METAL_AI_ACCEPTANCE_USERNAME=metal-ai
+export METAL_AI_ACCEPTANCE_APPLICATION_PASSWORD="$APP_PASSWORD"
+export METAL_AI_ACCEPTANCE_WPCLI="docker compose -f docker-compose.acceptance.yml run --rm wpcli"
+uv run --locked pytest -q tests/acceptance
+~~~
+
+بدون این متغیرهای محیطی، آزمون‌های یکپارچه skip می‌شوند؛ آزمون‌های واحدِ محافظ URL همیشه اجرا می‌شوند. اگر `METAL_AI_ACCEPTANCE_BASE_URL` تنظیم شده باشد ولی مقصد IP عددی loopback با HTTP و پورت صریح نباشد، collection آزمون فوراً با خطا متوقف می‌شود و هیچ درخواست شبکه‌ای ارسال نمی‌کند. job مستقل `acceptance` در CI همین پشته را روی GitHub Actions بالا می‌آورد.
+
+**حالت loopback ناامن:** استثنای HTTP فقط برای آزمون محلی است و تنها IP عددی loopback (`127.0.0.0/8` یا `::1`) با پورت صریح را می‌پذیرد؛ نام‌هایی مانند `localhost`، مقصدهای HTTPS خارجی، URL دارای userinfo/path/query/fragment و هر مقصد غیر-loopback رد می‌شوند. پورت Docker نیز فقط روی `127.0.0.1` میزبان منتشر می‌شود. این استثنا هرگز برای محیط تولید نیست؛ تولید فقط HTTPS است.
+
 ## دریافت امن وب
 
 تابع `fetch_url` فقط URLهای HTTP(S) معتبر را می‌پذیرد. نام میزبان با DNS به رکوردهای A و AAAA resolve می‌شود؛ وجود حتی یک IP غیرعمومی باعث رد مقصد می‌شود و اتصال مستقیماً به IP عمومی اعتبارسنجی‌شده pin می‌شود. در HTTPS، نام میزبان اصلی برای SNI و بررسی گواهی TLS حفظ می‌شود. هر redirect از ابتدا resolve و اعتبارسنجی می‌شود.
@@ -119,4 +143,4 @@ Application Password فقط روی HTTPS استفاده می‌شود. کلای�
 
 ## آزمون‌ها و CI
 
-آزمون‌ها علاوه بر mockهای DNS و HTTP، از socket واقعی روی loopback برای بررسی پاسخ ناقص، پاسخ تدریجی و TLS handshake معطل‌شده استفاده می‌کنند. CI قالب کد، Migrationهای PostgreSQL، تطابق مدل و Schema، بررسی اتصال و مجموعهٔ تست‌ها را اجرا می‌کند. افزونهٔ PHP نیازمند آزمون استقرار روی WordPress آزمایشی است و سبز شدن CI پایتون به‌تنهایی آن را تأیید نمی‌کند.
+آزمون‌ها علاوه بر mockهای DNS و HTTP، از socket واقعی روی loopback برای بررسی پاسخ ناقص، پاسخ تدریجی و TLS handshake معطل‌شده استفاده می‌کنند. CI قالب کد، Migrationهای PostgreSQL، تطابق مدل و Schema، بررسی اتصال و مجموعهٔ تست‌ها را اجرا می‌کند. Job اجباری `test` پس از `acceptance` اجرا می‌شود و در صورت شکست یا لغو پذیرش WordPress/MySQL عمداً fail می‌شود؛ بنابراین با الزام فعلی check با نام `test`، آزمون پذیرش نیز شرط ادغام است. افزونهٔ PHP نیازمند آزمون استقرار روی WordPress آزمایشی است و سبز شدن CI پایتون به‌تنهایی آن را تأیید نمی‌کند.

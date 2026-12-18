@@ -1,0 +1,68 @@
+# پشتهٔ آزمون پذیرش WordPress/MySQL (فقط برای محیط آزمایشی).
+# اجرا: docker compose -f docker-compose.acceptance.yml up -d wordpress
+# افزونهٔ metal-intelligence-idempotency از مخزن داخل WordPress سوار می‌شود.
+name: metal-ai-acceptance
+
+services:
+  db:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: acceptance-root-password
+      MYSQL_DATABASE: wordpress
+      MYSQL_USER: wordpress
+      MYSQL_PASSWORD: acceptance-db-password
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-pacceptance-root-password"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    volumes:
+      - db_data:/var/lib/mysql
+
+  wordpress:
+    image: wordpress:php8.2-apache
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: acceptance-db-password
+      WORDPRESS_DB_NAME: wordpress
+      # Application Passwordها روی HTTP فقط در محیط local فعال می‌شوند.
+      # image رسمی متغیرهای دلخواه را به define تبدیل نمی‌کند؛ از CONFIG_EXTRA استفاده می‌شود.
+      # توجه: در wp-config.php فقط define مجاز است؛ add_filter هنوز تعریف نشده است.
+      WORDPRESS_CONFIG_EXTRA: |
+        define( 'WP_ENVIRONMENT_TYPE', 'local' );
+        define( 'WP_DEBUG', true );
+        define( 'WP_DEBUG_LOG', '/var/www/html/wp-content/debug.log' );
+        define( 'WP_DEBUG_DISPLAY', false );
+    ports:
+      - "127.0.0.1:8090:80"
+    volumes:
+      - wp_data:/var/www/html
+      - ./wordpress-plugin/metal-intelligence-idempotency:/var/www/html/wp-content/plugins/metal-intelligence-idempotency
+
+  wpcli:
+    image: wordpress:cli-php8.2
+    depends_on:
+      db:
+        condition: service_healthy
+    user: "33:33"
+    entrypoint: wp
+    command: "--info"
+    environment:
+      # اگر wp-config.php هنوز توسط کانتینر WordPress ساخته نشده باشد،
+      # wp-cli با همین مقادیر پیکربندی را می‌سازد؛ میزبان باید db باشد.
+      WORDPRESS_DB_HOST: db:3306
+      WORDPRESS_DB_USER: wordpress
+      WORDPRESS_DB_PASSWORD: acceptance-db-password
+      WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_ENVIRONMENT_TYPE: local
+    volumes:
+      - wp_data:/var/www/html
+      - ./wordpress-plugin/metal-intelligence-idempotency:/var/www/html/wp-content/plugins/metal-intelligence-idempotency
+
+volumes:
+  db_data:
+  wp_data:
