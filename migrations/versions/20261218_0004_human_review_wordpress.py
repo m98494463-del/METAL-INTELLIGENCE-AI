@@ -24,9 +24,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_reviewers")),
-        sa.UniqueConstraint(
-            "identity_provider", "subject", name=op.f("uq_reviewer_identity")
-        ),
+        sa.UniqueConstraint("identity_provider", "subject", name=op.f("uq_reviewer_identity")),
     )
 
     op.add_column(
@@ -39,9 +37,7 @@ def upgrade() -> None:
         ),
     )
     op.add_column("articles", sa.Column("reviewed_by", sa.Uuid(as_uuid=True), nullable=True))
-    op.add_column(
-        "articles", sa.Column("reviewed_at", sa.DateTime(timezone=True), nullable=True)
-    )
+    op.add_column("articles", sa.Column("reviewed_at", sa.DateTime(timezone=True), nullable=True))
     op.add_column("articles", sa.Column("review_note", sa.Text(), nullable=True))
     op.create_foreign_key(
         op.f("fk_articles_reviewed_by_reviewers"),
@@ -63,9 +59,7 @@ def upgrade() -> None:
         "OR (review_status IN ('approved', 'rejected') "
         "AND reviewed_by IS NOT NULL AND reviewed_at IS NOT NULL))",
     )
-    op.create_index(
-        "ix_articles_review_status", "articles", ["review_status"], unique=False
-    )
+    op.create_index("ix_articles_review_status", "articles", ["review_status"], unique=False)
 
     op.create_table(
         "article_review_events",
@@ -142,9 +136,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id", name=op.f("pk_wordpress_publications")),
         sa.UniqueConstraint("article_id", name=op.f("uq_wordpress_publication_article")),
         sa.UniqueConstraint("operation_id", name=op.f("uq_wordpress_publication_operation")),
-        sa.UniqueConstraint(
-            "wordpress_post_id", name=op.f("uq_wordpress_publication_post")
-        ),
+        sa.UniqueConstraint("wordpress_post_id", name=op.f("uq_wordpress_publication_post")),
         sa.CheckConstraint(
             "status IN ('creating', 'uncertain', 'failed', 'created')",
             name=op.f("ck_wordpress_publications_wordpress_publication_status"),
@@ -164,9 +156,7 @@ def downgrade() -> None:
     op.drop_index("ix_article_review_events_article_id", table_name="article_review_events")
     op.drop_table("article_review_events")
     op.drop_index("ix_articles_review_status", table_name="articles")
-    op.drop_constraint(
-        "ck_articles_article_review_attribution", "articles", type_="check"
-    )
+    op.drop_constraint("ck_articles_article_review_attribution", "articles", type_="check")
     op.drop_constraint("ck_articles_article_review_status", "articles", type_="check")
     op.drop_constraint("fk_articles_reviewed_by_reviewers", "articles", type_="foreignkey")
     op.drop_column("articles", "review_note")
