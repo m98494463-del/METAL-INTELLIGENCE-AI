@@ -115,7 +115,7 @@ class WordPressClient:
                 "WordPress timeout must be between 0 and 120 seconds."
             )
         self.timeout = float(timeout)
-        credential = f"{username}:{application_password}".encode("utf-8")
+        credential = f"{username}:{application_password}".encode()
         self._authorization = "Basic " + base64.b64encode(credential).decode("ascii")
         self._opener = opener or build_opener(
             _RejectRedirects(), HTTPSHandler(context=ssl.create_default_context())
