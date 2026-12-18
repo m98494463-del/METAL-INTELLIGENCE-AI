@@ -59,8 +59,12 @@ def _wpcli(*args: str) -> str:
         WPCLI_COMMAND.split() + ["--url", BASE_URL] + list(args),
         capture_output=True,
         text=True,
-        check=True,
     )
+    if result.returncode != 0:
+        raise AssertionError(
+            f"wp-cli failed ({result.returncode}): {args} | "
+            f"stdout: {result.stdout.strip()[:300]} | stderr: {result.stderr.strip()[:300]}"
+        )
     return result.stdout.strip()
 
 
