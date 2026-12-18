@@ -12,7 +12,7 @@ The endpoint requires an authenticated WordPress user with `edit_posts` capabili
 
 The plugin creates a custom table whose primary key is `operation_id`. It reserves that operation, creates the post, stores its operation meta and maps the WordPress post ID inside one database transaction. Concurrent requests with the same operation ID serialize on the unique key. A retry after a lost HTTP response returns the existing Draft rather than creating another one.
 
-For this guarantee, the WordPress custom table, `wp_posts`, and `wp_postmeta` must use a transactional storage engine such as InnoDB. The plugin also stores the operation ID as private post meta as a reconciliation aid. If an operation is already mapped to a post which an administrator has changed from Draft or deleted, the endpoint returns HTTP 409 and does not silently create a replacement.
+For this guarantee, the plugin creates its custom table with `ENGINE=InnoDB` and checks before each request that the custom table, `wp_posts`, and `wp_postmeta` all report InnoDB through `information_schema`. If any table is non-transactional or the engine cannot be verified, the endpoint fails closed without attempting a Draft. The plugin also stores the operation ID as private post meta as a reconciliation aid. If an operation is already mapped to a post which an administrator has changed from Draft or deleted, the endpoint returns HTTP 409 and does not silently create a replacement.
 
 The plugin uses WordPress `wp_kses_post` and `sanitize_text_field`; the Python service also escapes extracted source text before sending it. Do not expose this endpoint without HTTPS. Configure an Application Password for a dedicated WordPress user that has only the required content permissions.
 
