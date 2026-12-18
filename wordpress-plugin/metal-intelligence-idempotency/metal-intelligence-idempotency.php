@@ -183,19 +183,19 @@ function metal_intelligence_create_draft(WP_REST_Request $request) {
         }
 
         if ($row->post_id !== null) {
-            $result = metal_intelligence_draft_response(
+            // پایان تراکنش پیش از ساختن پاسخ. خواندن‌های سازگار داخل این تراکنش
+            // ممکن است با read view قدیمی‌تر از کامیت تراکنش برنده کار کنند و
+            // پستِ کامیت‌شده را «یافت‌نشده» ببینند (409 اشتباه). در autocommit
+            // خواندن‌ها دادهٔ جاری می‌بینند. تراکنشِ ما در این مسیر تغییری
+            // ثبت نکرده است، پس COMMIT فقط قفل‌ها را آزاد می‌کند.
+            if ($wpdb->query('COMMIT') === false) {
+                throw new RuntimeException('Could not commit the existing Draft result.');
+            }
+            return metal_intelligence_draft_response(
                 $operation_id,
                 (int) $row->post_id,
                 false
             );
-            if (is_wp_error($result)) {
-                $wpdb->query('ROLLBACK');
-                return $result;
-            }
-            if ($wpdb->query('COMMIT') === false) {
-                throw new RuntimeException('Could not commit the existing Draft result.');
-            }
-            return $result;
         }
 
         // Recovery path for a previously interrupted operation. The surrounding
@@ -223,15 +223,13 @@ function metal_intelligence_create_draft(WP_REST_Request $request) {
             if ($updated === false) {
                 throw new RuntimeException('Could not reconcile the existing Draft.');
             }
-            $result = metal_intelligence_draft_response($operation_id, $post_id, false);
-            if (is_wp_error($result)) {
-                $wpdb->query('ROLLBACK');
-                return $result;
-            }
+            // نگاشت پیش از پاسخ کامیت می‌شود؛ پس عملیات حتی وقتی پست بازیابی‌شده
+            // دیگر Draft نیست (409) هم به همان پست متصل می‌ماند و پاسخ با
+            // خواندن‌های جاری (پس از پایان تراکنش) ساخته می‌شود.
             if ($wpdb->query('COMMIT') === false) {
                 throw new RuntimeException('Could not commit the recovered Draft result.');
             }
-            return $result;
+            return metal_intelligence_draft_response($operation_id, $post_id, false);
         }
 
         $post_id = wp_insert_post(
