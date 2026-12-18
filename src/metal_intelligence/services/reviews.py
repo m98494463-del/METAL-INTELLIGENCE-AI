@@ -103,7 +103,9 @@ def decide_article_review(
             if article.status != "extracted":
                 raise ArticleNotReviewableError("Only extracted articles can be reviewed.")
             if not article.extracted_text.strip():
-                raise ArticleNotReviewableError("Articles without extracted text cannot be reviewed.")
+                raise ArticleNotReviewableError(
+                    "Articles without extracted text cannot be reviewed."
+                )
             if article.review_status != "pending":
                 raise ArticleAlreadyReviewedError("Article already has a final review decision.")
 
