@@ -119,16 +119,17 @@ def test_rejection_requires_a_reason(session_factory):
 
 def test_review_decision_is_final_and_cannot_be_overwritten(session_factory):
     article_id, _ = create_article_and_reviewer(session_factory)
-    identity = VerifiedReviewerIdentity(
-        issuer="https://identity.example.test", subject="user-123"
-    )
+    identity = VerifiedReviewerIdentity(issuer="https://identity.example.test", subject="user-123")
     decide_article_review(
         session_factory, article_id=article_id, identity=identity, decision="approved"
     )
 
     with pytest.raises(ArticleAlreadyReviewedError):
         decide_article_review(
-            session_factory, article_id=article_id, identity=identity, decision="rejected",
+            session_factory,
+            article_id=article_id,
+            identity=identity,
+            decision="rejected",
             note="Changed my mind.",
         )
 
