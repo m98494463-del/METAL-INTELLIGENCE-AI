@@ -117,6 +117,8 @@ Application Password فقط روی HTTPS استفاده می‌شود. کلای�
 docker compose -f docker-compose.acceptance.yml up -d --wait wordpress
 docker compose -f docker-compose.acceptance.yml run --rm wpcli core install --url=http://localhost:8090 --title=Acceptance --admin_user=metal-ai --admin_password=acceptance-only-password --admin_email=metal-ai@example.test --skip-email
 docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 plugin activate metal-intelligence-idempotency
+docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 rewrite structure '/%postname%/'
+docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 rewrite flush --hard
 APP_PASSWORD=$(docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 user application-password create metal-ai acceptance --porcelain)
 export METAL_AI_ACCEPTANCE_BASE_URL=http://localhost:8090
 export METAL_AI_ACCEPTANCE_USERNAME=metal-ai

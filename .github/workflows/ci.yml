@@ -96,6 +96,11 @@ jobs:
             --skip-email
           docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 \
             plugin activate metal-intelligence-idempotency
+          # ساخت /wp-json/ بدون rewrite rule کار نمی‌کند؛ ساختار پیوند یکتا تنظیم می‌شود.
+          docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 \
+            rewrite structure '/%postname%/'
+          docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 \
+            rewrite flush --hard
           APP_PASSWORD=$(docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 \
             user application-password create metal-ai acceptance --porcelain)
           {
@@ -104,6 +109,15 @@ jobs:
             echo "METAL_AI_ACCEPTANCE_APPLICATION_PASSWORD=${APP_PASSWORD}"
             echo "METAL_AI_ACCEPTANCE_WPCLI=docker compose -f docker-compose.acceptance.yml exec -T wpcli"
           } >> "$GITHUB_ENV"
+      - name: بررسی دسترسی endpoint
+        run: |
+          curl -s -o /tmp/probe_body.txt -w "root: HTTP %{http_code}\n" "http://localhost:8090/wp-json/" || true
+          curl -s -o /tmp/probe_body.txt -w "plugin route: HTTP %{http_code}\n" \
+            -u "metal-ai:${METAL_AI_ACCEPTANCE_APPLICATION_PASSWORD}" \
+            -H "Content-Type: application/json" \
+            -d '{"operation_id":"11111111-2222-4333-8444-555555555555","title":"probe","content":"<p>probe</p>"}' \
+            "http://localhost:8090/wp-json/metal-intelligence/v1/drafts" || true
+          head -c 400 /tmp/probe_body.txt; echo
       - name: آماده‌سازی Python
         uses: actions/setup-python@v5
         with:
