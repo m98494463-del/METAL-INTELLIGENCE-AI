@@ -31,6 +31,7 @@ from metal_intelligence.wordpress.client import (
     WordPressHTTPError,
 )
 
+
 def _validate_acceptance_base_url(value: str) -> str:
     """فقط HTTP روی IP عددی loopback و پورت صریح را برای آزمون می‌پذیرد."""
     if not isinstance(value, str) or not value or value != value.strip():
