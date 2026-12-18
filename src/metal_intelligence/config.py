@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -45,7 +46,10 @@ class Settings(BaseSettings):
         except ValueError as exc:
             raise ValueError("wordpress_base_url is invalid") from exc
         scheme = parts.scheme.lower()
-        loopback = hostname is not None and hostname.lower() in ("localhost", "127.0.0.1", "::1")
+        try:
+            loopback = bool(hostname) and "%" not in hostname and ipaddress.ip_address(hostname).is_loopback
+        except ValueError:
+            loopback = False
         # استثنای صریح و محدود: http فقط برای loopback و فقط با flag آزمون محلی.
         if (
             scheme == "http"

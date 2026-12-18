@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
 import ssl
 import uuid
@@ -52,12 +53,14 @@ class _RejectRedirects(HTTPRedirectHandler):
         return None
 
 
-# فقط برای آزمون پذیرش محلی: نصب WordPress روی میزبان loopback با HTTP ساده.
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-
-
+# فقط IP عددی loopback پذیرفته می‌شود؛ نام‌هایی مثل localhost به DNS واگذار نمی‌شوند.
 def _is_loopback_host(hostname: str | None) -> bool:
-    return hostname is not None and hostname.lower() in _LOOPBACK_HOSTS
+    if not hostname or "%" in hostname:
+        return False
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
 
 
 def normalize_wordpress_base_url(value: str, *, allow_insecure_loopback: bool = False) -> str:

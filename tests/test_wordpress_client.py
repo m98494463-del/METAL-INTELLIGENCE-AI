@@ -156,24 +156,25 @@ def test_insecure_loopback_base_url_requires_explicit_flag():
         )
     # با flag، فقط http loopback پذیرفته می‌شود و scheme حفظ می‌شود.
     client = WordPressClient(
-        base_url="http://localhost:8090",
+        base_url="http://127.0.0.1:8090",
         username="api-user",
         application_password="abcd efgh",
         allow_insecure_loopback=True,
         opener=FakeOpener(),
     )
-    assert client.base_url == "http://localhost:8090"
+    assert client.base_url == "http://127.0.0.1:8090"
 
 
-def test_insecure_flag_never_accepts_non_loopback_http():
-    with pytest.raises(WordPressConfigurationError):
-        WordPressClient(
-            base_url="http://cms.example.test",
-            username="api-user",
-            application_password="abcd efgh",
-            allow_insecure_loopback=True,
-            opener=FakeOpener(),
-        )
+def test_insecure_flag_never_accepts_non_loopback_or_dns_http():
+    for url in ("http://cms.example.test", "http://localhost:8090"):
+        with pytest.raises(WordPressConfigurationError):
+            WordPressClient(
+                base_url=url,
+                username="api-user",
+                application_password="abcd efgh",
+                allow_insecure_loopback=True,
+                opener=FakeOpener(),
+            )
 
 
 def test_insecure_loopback_accepts_only_loopback_http_links():
@@ -184,7 +185,7 @@ def test_insecure_loopback_accepts_only_loopback_http_links():
                 "operation_id": str(operation_id),
                 "id": 123,
                 "status": "draft",
-                "link": "http://localhost:8090/?p=123",
+                "link": "http://127.0.0.1:8090/?p=123",
             }
         )
     )
@@ -209,7 +210,7 @@ def test_insecure_loopback_accepts_only_loopback_http_links():
                     "operation_id": str(operation_id),
                     "id": 124,
                     "status": "draft",
-                    "link": "http://localhost:8090/?p=124",
+                    "link": "http://127.0.0.1:8090/?p=124",
                 }
             )
         ),

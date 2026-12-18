@@ -68,17 +68,17 @@ def test_wordpress_http_loopback_only_with_explicit_flag():
     configured = Settings(
         database_url=SecretStr("postgresql+psycopg://user:pass@localhost/db"),
         wordpress_allow_insecure_loopback=True,
-        wordpress_base_url="http://localhost:8090",
+        wordpress_base_url="http://127.0.0.1:8090",
         wordpress_username="api-user",
         wordpress_application_password=SecretStr("abcd efgh"),
     )
-    assert configured.wordpress_base_url == "http://localhost:8090"
+    assert configured.wordpress_base_url == "http://127.0.0.1:8090"
 
     # بدون flag، همان آدرس رد می‌شود.
     with pytest.raises(ValidationError):
         Settings(
             database_url=SecretStr("postgresql+psycopg://user:pass@localhost/db"),
-            wordpress_base_url="http://localhost:8090",
+            wordpress_base_url="http://127.0.0.1:8090",
             wordpress_username="api-user",
             wordpress_application_password=SecretStr("abcd efgh"),
         )
@@ -89,6 +89,19 @@ def test_wordpress_http_loopback_only_with_explicit_flag():
             database_url=SecretStr("postgresql+psycopg://user:pass@localhost/db"),
             wordpress_allow_insecure_loopback=True,
             wordpress_base_url="http://cms.example.test",
+            wordpress_username="api-user",
+            wordpress_application_password=SecretStr("abcd efgh"),
+        )
+
+
+def test_wordpress_insecure_loopback_rejects_dns_names_even_with_flag():
+    from pydantic import SecretStr
+
+    with pytest.raises(ValidationError):
+        Settings(
+            database_url=SecretStr("postgresql+psycopg://user:pass@localhost/db"),
+            wordpress_allow_insecure_loopback=True,
+            wordpress_base_url="http://localhost:8090",
             wordpress_username="api-user",
             wordpress_application_password=SecretStr("abcd efgh"),
         )

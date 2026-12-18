@@ -267,9 +267,9 @@ function metal_intelligence_create_draft(WP_REST_Request $request) {
         $wpdb->query('ROLLBACK');
         // ریشهٔ خطا برای اپراتور ثبت می‌شود؛ پاسخ بدون جزئیات داخلی می‌ماند.
         error_log(sprintf(
-            'metal-intelligence: draft failed operation_id=%s error=%s',
+            'metal-intelligence: draft failed operation_id=%s error_type=%s',
             $operation_id,
-            $error->getMessage()
+            get_class($error)
         ));
         return new WP_Error(
             'metal_intelligence_draft_failed',

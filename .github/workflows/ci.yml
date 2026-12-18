@@ -88,45 +88,29 @@ jobs:
           done
           docker compose -f docker-compose.acceptance.yml run --rm wpcli core version
           docker compose -f docker-compose.acceptance.yml run --rm wpcli core install \
-            --url=http://localhost:8090 \
+            --url=http://127.0.0.1:8090 \
             --title="Metal Intelligence Acceptance" \
             --admin_user=metal-ai \
             --admin_password=acceptance-only-password \
             --admin_email=metal-ai@example.test \
             --skip-email
-          docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 \
+          docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 \
             plugin activate metal-intelligence-idempotency
           # ساخت /wp-json/ بدون rewrite rule کار نمی‌کند؛ ساختار پیوند یکتا تنظیم می‌شود.
-          docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 \
+          docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 \
             rewrite structure '/%postname%/'
-          docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 \
+          docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 \
             rewrite flush --hard
-          APP_PASSWORD=$(docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 \
+          APP_PASSWORD=$(docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 \
             user application-password create metal-ai acceptance --porcelain)
           # رمز آزمون در لاگ‌های CI ماسک می‌شود.
           echo "::add-mask::${APP_PASSWORD}"
           {
-            echo "METAL_AI_ACCEPTANCE_BASE_URL=http://localhost:8090"
+            echo "METAL_AI_ACCEPTANCE_BASE_URL=http://127.0.0.1:8090"
             echo "METAL_AI_ACCEPTANCE_USERNAME=metal-ai"
             echo "METAL_AI_ACCEPTANCE_APPLICATION_PASSWORD=${APP_PASSWORD}"
             echo "METAL_AI_ACCEPTANCE_WPCLI=docker compose -f docker-compose.acceptance.yml run --rm wpcli"
           } >> "$GITHUB_ENV"
-      - name: بررسی دسترسی endpoint
-        run: |
-          echo "app password length: ${#METAL_AI_ACCEPTANCE_APPLICATION_PASSWORD}"
-          curl -s -o /tmp/me.txt -w "users/me: HTTP %{http_code}\n" \
-            -u "metal-ai:${METAL_AI_ACCEPTANCE_APPLICATION_PASSWORD}" \
-            "http://localhost:8090/wp-json/wp/v2/users/me" || true
-          head -c 300 /tmp/me.txt; echo
-          curl -s -o /tmp/probe_body.txt -w "root: HTTP %{http_code}\n" "http://localhost:8090/wp-json/" || true
-          curl -s -o /tmp/probe_body.txt -w "plugin route: HTTP %{http_code}\n" \
-            -u "metal-ai:${METAL_AI_ACCEPTANCE_APPLICATION_PASSWORD}" \
-            -H "Content-Type: application/json" \
-            -d '{"operation_id":"11111111-2222-4333-8444-555555555555","title":"probe","content":"<p>probe</p>"}' \
-            "http://localhost:8090/wp-json/metal-intelligence/v1/drafts" || true
-          head -c 400 /tmp/probe_body.txt; echo
-          docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 \
-            eval 'var_export(wp_is_application_passwords_supported()); echo PHP_EOL; var_export(wp_is_application_passwords_available()); echo PHP_EOL;'
       - name: آماده‌سازی Python
         uses: actions/setup-python@v5
         with:

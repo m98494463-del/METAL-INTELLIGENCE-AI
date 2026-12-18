@@ -91,7 +91,7 @@ METAL_AI_WORDPRESS_APPLICATION_PASSWORD=xxxx xxxx xxxx xxxx xxxx xxxx
 METAL_AI_WORDPRESS_TIMEOUT_SECONDS=15
 ~~~
 
-Application Password فقط روی HTTPS استفاده می‌شود. کلاینت redirect را دنبال نمی‌کند، بدنهٔ پاسخ را به اندازهٔ محدود می‌خواند و هیچ header یا credentialای را در خطاها و لاگ‌ها افشا نمی‌کند. متد کلاینت فقط `operation_id`، عنوان و محتوا می‌پذیرد؛ فیلد status از سمت برنامه قابل تعیین نیست.
+در محیط عملیاتی Application Password فقط روی HTTPS استفاده می‌شود. کلاینت redirect را دنبال نمی‌کند، بدنهٔ پاسخ را به اندازهٔ محدود می‌خواند و هیچ header یا credentialای را در خطاها و لاگ‌ها افشا نمی‌کند. متد کلاینت فقط `operation_id`، عنوان و محتوا می‌پذیرد؛ فیلد status از سمت برنامه قابل تعیین نیست.
 
 برای جلوگیری از Draft تکراری پس از timeout، این پروژه به افزونهٔ همراه مخزن نیاز دارد: `wordpress-plugin/metal-intelligence-idempotency`. افزونه endpoint اختصاصی `/wp-json/metal-intelligence/v1/drafts` را فراهم می‌کند، `operation_id` را در جدول دارای کلید اصلی یکتا ثبت می‌کند و ساخت پست، meta و نگاشت عملیات را در یک تراکنش دیتابیس انجام می‌دهد. افزونه وضعیت پست را در سمت سرور به `draft` محدود می‌کند؛ کلاینت عمومی `/wp/v2/posts` به‌عنوان مسیر جایگزین استفاده نمی‌شود.
 
@@ -115,21 +115,21 @@ Application Password فقط روی HTTPS استفاده می‌شود. کلای�
 
 ~~~bash
 docker compose -f docker-compose.acceptance.yml up -d --wait wordpress
-docker compose -f docker-compose.acceptance.yml run --rm wpcli core install --url=http://localhost:8090 --title=Acceptance --admin_user=metal-ai --admin_password=acceptance-only-password --admin_email=metal-ai@example.test --skip-email
-docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 plugin activate metal-intelligence-idempotency
-docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 rewrite structure '/%postname%/'
-docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 rewrite flush --hard
-APP_PASSWORD=$(docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 user application-password create metal-ai acceptance --porcelain)
-export METAL_AI_ACCEPTANCE_BASE_URL=http://localhost:8090
+docker compose -f docker-compose.acceptance.yml run --rm wpcli core install --url=http://127.0.0.1:8090 --title=Acceptance --admin_user=metal-ai --admin_password=acceptance-only-password --admin_email=metal-ai@example.test --skip-email
+docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 plugin activate metal-intelligence-idempotency
+docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 rewrite structure '/%postname%/'
+docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 rewrite flush --hard
+APP_PASSWORD=$(docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 user application-password create metal-ai acceptance --porcelain)
+export METAL_AI_ACCEPTANCE_BASE_URL=http://127.0.0.1:8090
 export METAL_AI_ACCEPTANCE_USERNAME=metal-ai
 export METAL_AI_ACCEPTANCE_APPLICATION_PASSWORD="$APP_PASSWORD"
 export METAL_AI_ACCEPTANCE_WPCLI="docker compose -f docker-compose.acceptance.yml run --rm wpcli"
 uv run --locked pytest -q tests/acceptance
 ~~~
 
-بدون این متغیرهای محیطی، این آزمون‌ها skip می‌شوند و در jobهای `test` و `plugin-lint` اجرا نمی‌شوند؛ job مستقل `acceptance` در CI همین پشته را روی GitHub Actions بالا می‌آورد.
+بدون این متغیرهای محیطی، آزمون‌های یکپارچه skip می‌شوند؛ آزمون‌های واحدِ محافظ URL همیشه اجرا می‌شوند. اگر `METAL_AI_ACCEPTANCE_BASE_URL` تنظیم شده باشد ولی مقصد IP عددی loopback با HTTP و پورت صریح نباشد، collection آزمون فوراً با خطا متوقف می‌شود و هیچ درخواست شبکه‌ای ارسال نمی‌کند. job مستقل `acceptance` در CI همین پشته را روی GitHub Actions بالا می‌آورد.
 
-**حالت loopback ناامن:** برای آزمون محلی، `METAL_AI_WORDPRESS_ALLOW_INSECURE_LOOPBACK=1` فقط آدرس‌های `http://` روی `localhost`/`127.0.0.1`/`::1` را می‌پذیرد و لینک پاسخ هم فقط برای همان میزبان‌ها پذیرفته می‌شود. هر مقصد غیر-loopback حتی با flag هم رد می‌شود؛ این حالت هرگز برای محیط تولید نیست و تولید همچنان فقط HTTPS است.
+**حالت loopback ناامن:** استثنای HTTP فقط برای آزمون محلی است و تنها IP عددی loopback (`127.0.0.0/8` یا `::1`) با پورت صریح را می‌پذیرد؛ نام‌هایی مانند `localhost`، مقصدهای HTTPS خارجی، URL دارای userinfo/path/query/fragment و هر مقصد غیر-loopback رد می‌شوند. پورت Docker نیز فقط روی `127.0.0.1` میزبان منتشر می‌شود. این استثنا هرگز برای محیط تولید نیست؛ تولید فقط HTTPS است.
 
 ## دریافت امن وب
 
