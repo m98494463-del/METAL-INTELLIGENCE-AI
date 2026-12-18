@@ -310,3 +310,14 @@ def test_missing_content_type_header_is_accepted():
     result = extract_article(document, headers={})
 
     assert result.paragraphs == ("Text.",)
+
+
+def test_http_header_charset_checked_case_insensitively():
+    # سرورها گاهی هدر را با «Content-Type» می‌فرستند؛ خواندن charset هم باید
+    # بدون حساسیت به بزرگی حروف باشد.
+    document = (
+        "<html><head><meta charset='windows-1255'></head><body><p>مسی درخشان</p></body></html>"
+    ).encode()
+    result = extract_article(document, headers={"Content-Type": "text/html; charset=utf-8"})
+
+    assert "مسی درخشان" in result.text

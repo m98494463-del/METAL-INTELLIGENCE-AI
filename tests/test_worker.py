@@ -443,3 +443,76 @@ def test_worker_truncates_overlong_title_instead_of_failing(session_factory):
         article = session.scalar(select(Article))
         assert article is not None
         assert len(article.title) == 500
+
+
+def test_worker_survives_total_database_outage_between_sources():
+    """پس از rollback، حتی refresh اشیای ORM هم ممکن نیست باشد.
+
+    خطای دیتابیس در منبع اول همهٔ اشیای ORM بارگذاری‌شده را منقضی می‌کند؛
+    اگر حلقه روی خودِ اشیا بچرخد، دسترسی به ویژگی‌ها در منبع بعدی refresh
+    می‌زند و خارج از try اجرا را می‌شکند. این تست دیتابیس را پس از خطای
+    اول کاملاً از دسترس خارج می‌کند تا اجرا باید بدون آن ادامه یابد.
+    """
+    from sqlalchemy import create_engine
+    from sqlalchemy.exc import OperationalError
+    from sqlalchemy.orm import Session, sessionmaker
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+
+    commit_state = {"count": 0}
+
+    def _raise_outage():
+        return OperationalError("SELECT sources", {}, Exception("connection lost"))
+
+    class OutageSession(Session):
+        def commit(self):
+            # دو commit اول مال ساخت منابع است؛ سومی اولین منبع پردازش‌شده است.
+            commit_state["count"] += 1
+            if commit_state["count"] >= 3:
+                self.rollback()
+                raise _raise_outage()
+            return super().commit()
+
+        def scalar(self, statement, *args, **kwargs):
+            if commit_state["count"] >= 3:
+                raise _raise_outage()
+            return super().scalar(statement, *args, **kwargs)
+
+        def scalars(self, statement, *args, **kwargs):
+            if commit_state["count"] >= 3:
+                raise _raise_outage()
+            return super().scalars(statement, *args, **kwargs)
+
+        def execute(self, statement, *args, **kwargs):
+            if commit_state["count"] >= 3:
+                raise _raise_outage()
+            return super().execute(statement, *args, **kwargs)
+
+    factory = sessionmaker(
+        bind=engine,
+        class_=OutageSession,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+    with factory() as session:
+        _add_source(session, "https://example.com/outage-1")
+        _add_source(session, "https://example.com/outage-2")
+
+    summary = run_once(
+        factory,
+        fetch=lambda url, **kw: FakeFetchResponse(
+            requested_url=url,
+            final_url=url,
+            headers={},
+            body=HTML_PAGE,
+        ),
+    )
+
+    # اجرا نباید با خطا تمام شود؛ هر دو منبع به‌صورت مستقل failed شده‌اند.
+    assert summary.failed == 2
+    assert summary.extracted == 0
+    assert all(outcome.error == "OperationalError" for outcome in summary.outcomes)
+
+    engine.dispose()

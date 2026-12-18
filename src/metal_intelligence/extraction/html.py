@@ -227,7 +227,7 @@ def _decode_body(body: bytes, headers: Mapping[str, str] | None) -> str:
     """بدنهٔ بایت‌ها را با ترتیب charset هدر HTTP، متا و UTF-8 رمزگشایی می‌کند."""
     declared: str | None = None
     if headers:
-        content_type = headers.get("content-type", "")
+        content_type = _header_value(headers, "content-type")
         match = re.search(r"charset=([^\s;]+)", content_type, re.IGNORECASE)
         if match:
             declared = match.group(1).strip("\"'")
