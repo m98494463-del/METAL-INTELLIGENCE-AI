@@ -92,7 +92,6 @@ class Article(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
     )
 
-
     @validates("title")
     def truncate_title(self, _key: str, value: str | None) -> str | None:
         """عنوان را به سقف ستون (۵۰۰ نویسه) کوتاه می‌کند.
