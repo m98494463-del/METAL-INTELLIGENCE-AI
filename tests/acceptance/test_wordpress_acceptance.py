@@ -63,9 +63,7 @@ def _validate_acceptance_base_url(value: str) -> str:
         )
 
     expected_netloc = (
-        f"[{address.compressed}]:{port}"
-        if address.version == 6
-        else f"{address.compressed}:{port}"
+        f"[{address.compressed}]:{port}" if address.version == 6 else f"{address.compressed}:{port}"
     )
     if parts.netloc != expected_netloc:
         raise ValueError("Acceptance URL host/port must use canonical numeric loopback syntax.")

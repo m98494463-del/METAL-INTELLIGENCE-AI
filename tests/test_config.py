@@ -107,7 +107,6 @@ def test_wordpress_insecure_loopback_rejects_dns_names_even_with_flag():
         )
 
 
-
 def test_wordpress_insecure_loopback_forbidden_in_production():
     from pydantic import SecretStr
 
