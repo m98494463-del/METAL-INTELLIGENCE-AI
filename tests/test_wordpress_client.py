@@ -121,7 +121,9 @@ def test_client_does_not_follow_redirects():
 
 @pytest.mark.parametrize("status_code", [401, 403, 429, 500, 503])
 def test_http_errors_are_returned_without_response_body_or_credentials(status_code):
-    error = HTTPError("https://cms.example.test/route", status_code, "Error", {}, BytesIO(b"secret"))
+    error = HTTPError(
+        "https://cms.example.test/route", status_code, "Error", {}, BytesIO(b"secret")
+    )
     client = make_client(FakeOpener(error=error))
 
     with pytest.raises(WordPressHTTPError) as caught:
