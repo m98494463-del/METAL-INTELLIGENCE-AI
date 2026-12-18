@@ -141,4 +141,10 @@ jobs:
         run: uv run --locked pytest -q tests/acceptance
       - name: لاگ خطای WordPress (فقط در شکست)
         if: failure()
-        run: docker compose -f docker-compose.acceptance.yml run --rm wpcli eval 'echo file_get_contents(WP_CONTENT_DIR . "/debug.log");' 2>/dev/null | tail -60 || true
+        run: |
+          docker compose -f docker-compose.acceptance.yml run --rm wpcli eval '
+            $path = WP_CONTENT_DIR . "/debug.log";
+            if (file_exists($path)) { echo file_get_contents($path); } else { echo "no debug.log"; }
+          ' | tail -c 3000 || true
+          echo "--- apache/wordpress container logs ---"
+          docker compose -f docker-compose.acceptance.yml logs --tail=150 wordpress 2>&1 | tail -150 || true

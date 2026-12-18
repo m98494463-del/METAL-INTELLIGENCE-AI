@@ -56,14 +56,16 @@ def _wpcli(*args: str) -> str:
     if not WPCLI_COMMAND:
         pytest.skip("METAL_AI_ACCEPTANCE_WPCLI تنظیم نشده است")
     result = subprocess.run(
-        WPCLI_COMMAND.split() + ["--url", BASE_URL] + list(args),
+        # فرم «--url=مقدار» اجباری است؛ پارسر wp-cli مقدار فاصله‌دار بعد از
+        # فلگ سراسری را مصرف نمی‌کند و آن را آرگومان موضعی می‌گیرد.
+        WPCLI_COMMAND.split() + [f"--url={BASE_URL}"] + list(args),
         capture_output=True,
         text=True,
     )
     if result.returncode != 0:
         raise AssertionError(
             f"wp-cli failed ({result.returncode}): {args} | "
-            f"stdout: {result.stdout.strip()[:300]} | stderr: {result.stderr.strip()[:300]}"
+            f"stdout: {result.stdout.strip()[:1500]} | stderr: {result.stderr.strip()[:1500]}"
         )
     return result.stdout.strip()
 
@@ -116,7 +118,9 @@ def test_concurrent_same_operation_creates_single_post(client: WordPressClient):
                 seen_errors.append(f"HTTP {exc.status_code}")
                 # طبق قرارداد افزونه، 500 گذراست و با همان operation_id تکرار می‌شود.
                 if exc.status_code != 500:
-                    raise
+                    raise AssertionError(
+                        f"unexpected HTTP {exc.status_code} under concurrency; seen: {seen_errors}"
+                    ) from exc
         raise AssertionError("too many uncertain retries")
 
     with ThreadPoolExecutor(max_workers=6) as executor:
