@@ -35,6 +35,14 @@ class ExtractionError(Exception):
     """ورودی قابل پردازش نیست."""
 
 
+class EmptyArticleError(ExtractionError):
+    """هیچ متنی از سند استخراج نشده است.
+
+    این حالت گذرا در نظر گرفته می‌شود (صفحهٔ JS-رندر یا محتوای غیرمتنی)
+    و نباید در دیتابیس ذخیره شود تا اجرای بعدی دوباره تلاش کند.
+    """
+
+
 @dataclass(frozen=True)
 class ExtractedArticle:
     """نتیجهٔ استخراج محتوا از یک سند HTML."""
@@ -112,6 +120,10 @@ class _ArticleHTMLParser(HTMLParser):
         elif normalized_tag == "h1":
             state.h1_depth += 1
         elif normalized_tag in _PARAGRAPH_TAGS:
+            # HTML ناقص: <p> بسته‌نشده نباید با پاراگراف بعدی ادغام شود؛
+            # شروع تگ پاراگراف جدید، پاراگراف جاری را ضمنی می‌بندد.
+            if state.paragraph_depth:
+                self._flush_paragraph()
             state.paragraph_depth += 1
         elif normalized_tag == "meta":
             self._collect_meta(attribute_map)

@@ -13,10 +13,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from sqlalchemy import or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from metal_intelligence.extraction import ExtractionError, extract_article
+from metal_intelligence.extraction import EmptyArticleError, ExtractionError, extract_article
 from metal_intelligence.fetching import FetchError, fetch_url
 from metal_intelligence.models import Article, ArticleUrlAlias, Source
 
@@ -104,6 +104,11 @@ def run_once(
                 body = bytes(response.body)
                 extracted = extract_article(body, headers=response.headers)
 
+                # صفحهٔ خالی (JS-رندر یا محتوای غیرمتنی) ذخیره نمی‌شود؛
+                # خطای گذرا ثبت می‌شود تا اجرای بعدی دوباره تلاش کند.
+                if extracted.is_empty:
+                    raise EmptyArticleError("No article text was extracted.")
+
                 # اگر URL نهایی (پس از redirect) قبلاً ذخیره شده، مقالهٔ تکراری
                 # ساخته نمی‌شود؛ در عوض URL درخواستی این منبع به‌عنوان alias
                 # ثبت می‌شود تا اجرای بعدی بدون دریافت مجدد آن را رد کند.
@@ -170,11 +175,14 @@ def run_once(
                         article_id=article.id,
                     )
                 )
-            except (FetchError, ExtractionError, OSError) as exc:
+            except (FetchError, ExtractionError, OSError, SQLAlchemyError) as exc:
                 session.rollback()
                 failed_count += 1
                 error_name = type(exc).__name__
-                logger.warning("Source %s failed: %s", source.url, error_name)
+                # URL منبع در لاگ نوشته نمی‌شود؛ ممکن است توکن در query داشته باشد.
+                logger.warning(
+                    "Source processing failed: source_id=%s error=%s", source.id, error_name
+                )
                 outcomes.append(
                     SourceOutcome(
                         source_id=source.id,

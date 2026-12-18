@@ -306,3 +306,118 @@ def test_worker_summary_ids_are_uuids(session_factory):
     summary = run_once(session_factory, fetch=fake_fetch)
 
     assert isinstance(summary.outcomes[0].source_id, uuid.UUID)
+
+
+def test_worker_does_not_persist_empty_extraction_and_retries(session_factory):
+    with session_factory() as session:
+        _add_source(session, "https://example.com/js-page")
+
+    calls: list[str] = []
+
+    def fake_fetch(url, **kwargs):
+        calls.append(url)
+        # صفحهٔ JS-رندر: هیچ پاراگرافی استخراج نمی‌شود.
+        return FakeFetchResponse(
+            requested_url=url,
+            final_url="https://example.com/js-page",
+            headers={},
+            body=b"<html><body><div>loading</div></body></html>",
+        )
+
+    first = run_once(session_factory, fetch=fake_fetch)
+    second = run_once(session_factory, fetch=fake_fetch)
+
+    # صفحهٔ خالی ذخیره نمی‌شود و خطای گذرا ثبت می‌شود.
+    assert first.extracted == 0
+    assert first.failed == 1
+    assert first.outcomes[0].error == "EmptyArticleError"
+
+    with session_factory() as session:
+        assert session.scalars(select(Article)).all() == []
+
+    # خطای گذراست؛ اجرای بعدی دوباره تلاش می‌کند.
+    assert second.failed == 1
+    assert len(calls) == 2
+
+
+def test_worker_isolates_database_errors_per_source():
+    from sqlalchemy import create_engine
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session, sessionmaker
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+
+    commit_state = {"count": 0}
+
+    class FlakySession(Session):
+        def commit(self):
+            # دو commit اول مال ساخت منابع است؛ سومی اولین منبع پردازش‌شده است.
+            commit_state["count"] += 1
+            if commit_state["count"] == 3:
+                self.rollback()
+                raise IntegrityError("INSERT INTO articles", {}, Exception("database exploded"))
+            return super().commit()
+
+    factory = sessionmaker(
+        bind=engine,
+        class_=FlakySession,
+        autoflush=False,
+        expire_on_commit=False,
+    )
+
+    with factory() as session:
+        _add_source(session, "https://example.com/broken-db")
+        _add_source(session, "https://example.com/healthy")
+
+    summary = run_once(
+        factory,
+        fetch=lambda url, **kw: FakeFetchResponse(
+            requested_url=url,
+            final_url=url,
+            headers={},
+            body=HTML_PAGE,
+        ),
+    )
+
+    # خطای دیتابیس فقط منبع اول را شکسته و اجرا برای منبع دوم ادامه یافته است.
+    failed = [outcome for outcome in summary.outcomes if not outcome.ok]
+    succeeded = [outcome for outcome in summary.outcomes if outcome.ok]
+    assert summary.failed == 1
+    assert summary.extracted == 1
+    assert failed[0].error == "IntegrityError"
+    assert succeeded[0].source_url != failed[0].source_url
+
+    with factory() as session:
+        articles = session.scalars(select(Article)).all()
+        assert len(articles) == 1
+        assert articles[0].url != failed[0].source_url
+
+    engine.dispose()
+
+
+def test_worker_truncates_overlong_title_instead_of_failing(session_factory):
+    with session_factory() as session:
+        _add_source(session, "https://example.com/long-title")
+
+    long_title = "T" * 600
+
+    def fake_fetch(url, **kwargs):
+        body = (
+            f"<html><head><title>{long_title}</title></head>"
+            "<body><p>Text.</p></body></html>".encode()
+        )
+        return FakeFetchResponse(
+            requested_url=url,
+            final_url=url,
+            headers={},
+            body=body,
+        )
+
+    summary = run_once(session_factory, fetch=fake_fetch)
+
+    assert summary.extracted == 1
+    with session_factory() as session:
+        article = session.scalar(select(Article))
+        assert article is not None
+        assert len(article.title) == 500

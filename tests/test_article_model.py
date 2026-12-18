@@ -173,3 +173,21 @@ def test_deleting_article_cascades_to_aliases(session):
     session.commit()
 
     assert session.scalars(select(ArticleUrlAlias)).all() == []
+
+
+def test_article_title_is_truncated_to_column_limit(session):
+    source = _make_source(session)
+    article = Article(
+        source_id=source.id,
+        requested_url="https://example.com/news/long",
+        url="https://example.com/news/long",
+        title="X" * 600,
+        extracted_text="Body.",
+    )
+    session.add(article)
+    session.commit()
+
+    stored = session.scalar(select(Article).where(Article.url == article.url))
+    assert stored is not None
+    assert len(stored.title) == 500
+    assert stored.title == "X" * 500
