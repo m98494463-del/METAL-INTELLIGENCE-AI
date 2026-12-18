@@ -340,6 +340,28 @@ def test_worker_does_not_persist_empty_extraction_and_retries(session_factory):
     assert len(calls) == 2
 
 
+def test_worker_rejects_non_html_response(session_factory):
+    with session_factory() as session:
+        _add_source(session, "https://example.com/report.pdf")
+
+    def fake_fetch(url, **kwargs):
+        return FakeFetchResponse(
+            requested_url=url,
+            final_url=url,
+            headers={"content-type": "application/pdf"},
+            body=b"%PDF-1.7 binary",
+        )
+
+    summary = run_once(session_factory, fetch=fake_fetch)
+
+    assert summary.extracted == 0
+    assert summary.failed == 1
+    assert summary.outcomes[0].error == "UnsupportedContentTypeError"
+
+    with session_factory() as session:
+        assert session.scalars(select(Article)).all() == []
+
+
 def test_worker_isolates_database_errors_per_source():
     from sqlalchemy import create_engine
     from sqlalchemy.exc import IntegrityError

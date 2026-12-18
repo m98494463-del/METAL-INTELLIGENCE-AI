@@ -71,6 +71,12 @@ def run_once(
         sources = session.scalars(query).all()
 
         for source in sources:
+            # شناسه و URL منبع پیش از try در متغیر محلی نگه داشته می‌شود:
+            # پس از rollback، دسترسی به ویژگی‌های شیء منبع کوئری refresh
+            # می‌زند و اگر دیتابیس قطع باشد همان‌جا خطا بیرون می‌زند.
+            source_id = source.id
+            source_url = source.url
+
             # مقاله ممکن است مستقیماً (url یا requested_url) یا از طریق
             # aliasهای URL درخواستی دیگر منابع به همان URL نهایی پیدا شود؛
             # در هر سه حالت دریافت مجدد HTTP لازم نیست.
@@ -89,8 +95,8 @@ def run_once(
                 skipped_count += 1
                 outcomes.append(
                     SourceOutcome(
-                        source_id=source.id,
-                        source_url=source.url,
+                        source_id=source_id,
+                        source_url=source_url,
                         ok=True,
                         article_id=existing.id,
                     )
@@ -98,7 +104,7 @@ def run_once(
                 continue
 
             try:
-                response = fetch(source.url)
+                response = fetch(source_url)
                 requested_url = str(response.requested_url)
                 final_url = str(response.final_url)
                 body = bytes(response.body)
@@ -138,8 +144,8 @@ def run_once(
                     skipped_count += 1
                     outcomes.append(
                         SourceOutcome(
-                            source_id=source.id,
-                            source_url=source.url,
+                            source_id=source_id,
+                            source_url=source_url,
                             ok=True,
                             article_id=duplicate.id,
                         )
@@ -147,7 +153,7 @@ def run_once(
                     continue
 
                 article = Article(
-                    source_id=source.id,
+                    source_id=source_id,
                     requested_url=requested_url,
                     url=final_url,
                     title=extracted.title,
@@ -169,8 +175,8 @@ def run_once(
                 extracted_count += 1
                 outcomes.append(
                     SourceOutcome(
-                        source_id=source.id,
-                        source_url=source.url,
+                        source_id=source_id,
+                        source_url=source_url,
                         ok=True,
                         article_id=article.id,
                     )
@@ -181,12 +187,12 @@ def run_once(
                 error_name = type(exc).__name__
                 # URL منبع در لاگ نوشته نمی‌شود؛ ممکن است توکن در query داشته باشد.
                 logger.warning(
-                    "Source processing failed: source_id=%s error=%s", source.id, error_name
+                    "Source processing failed: source_id=%s error=%s", source_id, error_name
                 )
                 outcomes.append(
                     SourceOutcome(
-                        source_id=source.id,
-                        source_url=source.url,
+                        source_id=source_id,
+                        source_url=source_url,
                         ok=False,
                         error=error_name,
                     )
