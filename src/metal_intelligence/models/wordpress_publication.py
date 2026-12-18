@@ -30,7 +30,7 @@ class WordPressPublication(Base):
         UniqueConstraint("operation_id", name="uq_wordpress_publication_operation"),
         UniqueConstraint("wordpress_post_id", name="uq_wordpress_publication_post"),
         CheckConstraint(
-            "status IN ('creating', 'uncertain', 'failed', 'created')",
+            "status IN ('creating', 'uncertain', 'conflict', 'failed', 'created')",
             name="wordpress_publication_status",
         ),
         Index("ix_wordpress_publications_status", "status"),

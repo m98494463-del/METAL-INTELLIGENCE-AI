@@ -51,8 +51,10 @@ class ArticleReviewEvent(Base):
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # سابقهٔ ممیزی با حذف مقاله از بین نمی‌رود: RESTRICT است و حذف مقاله
+    # تا تعیین تکلیف رویدادها (بایگانی یا حذف نرم) در دیتابیس رد می‌شود.
     article_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("articles.id", ondelete="CASCADE"), nullable=False
+        Uuid(as_uuid=True), ForeignKey("articles.id", ondelete="RESTRICT"), nullable=False
     )
     reviewer_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("reviewers.id", ondelete="RESTRICT"), nullable=False

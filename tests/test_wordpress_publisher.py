@@ -8,9 +8,14 @@ from sqlalchemy.orm import sessionmaker
 
 from metal_intelligence.db.base import Base
 from metal_intelligence.models import Article, Reviewer, Source, WordPressPublication
-from metal_intelligence.wordpress.client import WordPressDraft, WordPressTransportError
+from metal_intelligence.wordpress.client import (
+    WordPressDraft,
+    WordPressHTTPError,
+    WordPressTransportError,
+)
 from metal_intelligence.wordpress.publisher import (
     ArticleNotApprovedError,
+    ExcerptPublicationBlockedError,
     InvalidPublicationRequestError,
     create_wordpress_draft,
 )
@@ -34,7 +39,9 @@ def session_factory():
         engine.dispose()
 
 
-def create_article(session_factory, review_status="approved"):
+def create_article(session_factory, review_status="approved", legal_basis=None):
+    if legal_basis is None:
+        legal_basis = "licensed" if review_status == "approved" else None
     with session_factory() as session:
         source = Source(name="Mining News", url="https://example.com/feed")
         reviewer = Reviewer(
@@ -52,7 +59,7 @@ def create_article(session_factory, review_status="approved"):
             extracted_text="Paragraph <script>alert(1)</script>.\n\nSecond paragraph.",
             status="extracted",
             review_status=review_status,
-            legal_basis="licensed" if review_status == "approved" else None,
+            legal_basis=legal_basis,
             reviewed_by=reviewer.id if review_status != "pending" else None,
             reviewed_at=None if review_status == "pending" else datetime.now(UTC),
             review_note="Rejected by reviewer." if review_status == "rejected" else None,
@@ -186,3 +193,52 @@ def test_url_fallback_title_is_truncated_to_endpoint_limit(session_factory):
 
     title = client.calls[0][1]
     assert 0 < len(title) <= 500
+
+
+class ConflictClient:
+    """افزونه در هر اجرا 409 می‌دهد: پستِ متصل به operation_id دیگر Draft نیست."""
+
+    def __init__(self):
+        self.operation_ids = []
+
+    def create_draft(self, *, operation_id, title, content):
+        self.operation_ids.append(operation_id)
+        raise WordPressHTTPError(409)
+
+
+def test_excerpt_only_publication_is_blocked(session_factory):
+    # تا پیاده‌سازی گردش‌کار «گزیدهٔ تأییدشده»، انتشار متن کامل با این مبنا
+    # مسدود است؛ بدون درخواست HTTP و بدون ساخت رکورد عملیات.
+    article_id = create_article(session_factory, legal_basis="excerpt_only")
+    client = SuccessfulClient()
+
+    with pytest.raises(ExcerptPublicationBlockedError):
+        create_wordpress_draft(session_factory, article_id=article_id, client=client)
+
+    assert client.calls == []
+    with session_factory() as session:
+        assert session.scalars(select(WordPressPublication)).all() == []
+
+
+def test_conflict_409_is_terminal_conflict_not_uncertain(session_factory):
+    article_id = create_article(session_factory)
+    client = ConflictClient()
+
+    with pytest.raises(WordPressHTTPError):
+        create_wordpress_draft(session_factory, article_id=article_id, client=client)
+
+    with session_factory() as session:
+        publication = session.scalar(select(WordPressPublication))
+        # 409 در این قرارداد تعارض مشخص و تکرارپذیر است، نه نامشخص‌بودن نتیجه.
+        assert publication.status == "conflict"
+        assert publication.last_error == "http_409"
+
+    # retry با همان operation_id مجاز است؛ تا رفع تعارض در سمت WordPress
+    # دوباره 409 می‌گیرد و در وضعیت conflict می‌ماند.
+    with pytest.raises(WordPressHTTPError):
+        create_wordpress_draft(session_factory, article_id=article_id, client=client)
+    assert client.operation_ids[0] == client.operation_ids[1]
+    with session_factory() as session:
+        publication = session.scalar(select(WordPressPublication))
+        assert publication.status == "conflict"
+        assert publication.attempt_count == 2

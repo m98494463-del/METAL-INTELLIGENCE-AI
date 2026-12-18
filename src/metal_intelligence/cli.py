@@ -40,10 +40,19 @@ def _build_parser() -> argparse.ArgumentParser:
         "--display-name", required=True, dest="display_name", help="نام نمایشی بازبین"
     )
 
-    review_parser = subparsers.add_parser("review", help="ثبت تصمیم نهایی بازبینی یک مقاله")
+    review_parser = subparsers.add_parser(
+        "review",
+        help="ثبت تصمیم نهایی بازبینی یک مقاله (گردش‌کار اپراتوری با اعتماد به محیط CLI)",
+    )
     review_parser.add_argument("--article-id", required=True, dest="article_id")
-    review_parser.add_argument("--issuer", required=True)
-    review_parser.add_argument("--subject", required=True)
+    # این دو مقدار امضا یا از IdP اعتبارسنجی نمی‌شوند؛ درستی آن‌ها بر عهدهٔ
+    # اپراتور اجراکنندهٔ CLI است و تصمیم به نام آن هویت ثبت می‌شود.
+    review_parser.add_argument(
+        "--issuer", required=True, help="issuer هویت بازبین (اعتماد اپراتوری)"
+    )
+    review_parser.add_argument(
+        "--subject", required=True, help="subject هویت بازبین (اعتماد اپراتوری)"
+    )
     review_parser.add_argument(
         "--decision",
         required=True,
@@ -197,7 +206,10 @@ def _cmd_review(
 
 def _cmd_publish_draft(article_id: str) -> int:
     from metal_intelligence.wordpress.client import WordPressClient
-    from metal_intelligence.wordpress.publisher import create_wordpress_draft
+    from metal_intelligence.wordpress.publisher import (
+        ExcerptPublicationBlockedError,
+        create_wordpress_draft,
+    )
 
     try:
         parsed_article_id = uuid.UUID(article_id)
@@ -223,6 +235,13 @@ def _cmd_publish_draft(article_id: str) -> int:
             article_id=parsed_article_id,
             client=client,
         )
+    except ExcerptPublicationBlockedError:
+        print(
+            "Publish failed: legal basis 'excerpt_only' blocks full-text publication "
+            "until an approved-excerpt workflow exists.",
+            file=sys.stderr,
+        )
+        return 1
     except Exception as exc:
         print(f"Publish failed ({type(exc).__name__}).", file=sys.stderr)
         return 1

@@ -304,3 +304,36 @@ def test_register_reviewer_validates_input(session_factory):
         )
     with pytest.raises(ValueError):
         register_reviewer(session_factory, issuer="i" * 256, subject="user-1", display_name="X")
+
+
+def test_deleting_article_with_review_history_is_restricted(session_factory):
+    # سابقهٔ ممیزی ممیزی‌پذیر است و نباید با حذف مقاله پاک شود؛
+    # حذف مقالهٔ دارای رویداد بازبینی در سطح دیتابیس رد می‌شود.
+    article_id, _ = create_article_and_reviewer(session_factory)
+    decide_article_review(
+        session_factory,
+        article_id=article_id,
+        identity=VerifiedReviewerIdentity(
+            issuer="https://identity.example.test", subject="user-123"
+        ),
+        decision="rejected",
+        note="Not publishable.",
+        legal_basis=None,
+    )
+
+    with session_factory() as session:
+        article = session.get(Article, article_id)
+        session.delete(article)
+        with pytest.raises(Exception) as excinfo:
+            session.commit()
+        # SQLite نام constraint را در پیام نمی‌آورد؛ PostgreSQL نام
+        # fk_article_review_events_article_id_articles را گزارش می‌کند.
+        assert "FOREIGN KEY constraint failed" in str(excinfo.value)
+        session.rollback()
+
+    with session_factory() as session:
+        events = session.scalars(
+            select(ArticleReviewEvent).where(ArticleReviewEvent.article_id == article_id)
+        ).all()
+        # رویداد ممیزی حفظ شده است.
+        assert len(events) == 1

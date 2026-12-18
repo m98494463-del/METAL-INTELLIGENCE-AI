@@ -40,6 +40,15 @@ class InvalidPublicationRequestError(PublicationError):
     """
 
 
+class ExcerptPublicationBlockedError(PublicationError):
+    """انتشار مقاله با مبنای حقوقی ``excerpt_only`` مسدود است.
+
+    تا زمانی که فیلد و گردش‌کار «گزیدهٔ تأییدشده» پیاده‌سازی نشود، ارسال
+    کامل متن استخراج‌شده با این مبنا سازگار نیست؛ این خطا پیش از ساخت هر
+    رکورد عملیاتی و هر درخواست HTTP برمی‌خیزد و با retry رفع نمی‌شود.
+    """
+
+
 @dataclass(frozen=True)
 class PublicationResult:
     article_id: uuid.UUID
@@ -60,7 +69,12 @@ def _render_safe_content(article: Article) -> str:
 def _error_code(error: WordPressError) -> tuple[str, str]:
     if isinstance(error, WordPressHTTPError):
         code = f"http_{error.status_code}"
-        uncertain = error.status_code in {408, 409, 429} or error.status_code >= 500
+        # 409 در این قرارداد یک تعارض مشخص و تکرارپذیر است (پستِ متصل به
+        # operation_id دیگر Draft نیست)، نه نامشخص‌بودن نتیجه؛ پس وضعیت
+        # نهایی conflict می‌گیرد، نه uncertain.
+        uncertain = error.status_code in {408, 429} or error.status_code >= 500
+        if error.status_code == 409:
+            return code, "conflict"
         return code, "uncertain" if uncertain else "failed"
     return type(error).__name__.lower(), "uncertain"
 
@@ -86,6 +100,15 @@ def create_wordpress_draft(
                 raise ArticleNotApprovedError("Article must exist and be approved.")
             if article.status != "extracted":
                 raise ArticleNotApprovedError("Only extracted articles can be sent to WordPress.")
+            # مبنای excerpt_only یعنی فقط گزیدهٔ تأییدشده مجاز است؛ تا
+            # پیاده‌سازی گردش‌کار گزیده، ارسال متن کامل مسدود می‌ماند.
+            # این بررسی پیش از ساخت رکورد عملیات است تا چیزی در creating
+            # گیر نکند و retry هم نتیجه را تغییر ندهد.
+            if article.legal_basis == "excerpt_only":
+                raise ExcerptPublicationBlockedError(
+                    "Publishing full extracted text is blocked for legal basis "
+                    "'excerpt_only' until an approved-excerpt workflow exists."
+                )
 
             publication = session.scalar(
                 select(WordPressPublication)

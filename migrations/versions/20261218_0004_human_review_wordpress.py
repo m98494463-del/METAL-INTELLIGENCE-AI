@@ -90,7 +90,9 @@ def upgrade() -> None:
             ["article_id"],
             ["articles.id"],
             name=op.f("fk_article_review_events_article_id_articles"),
-            ondelete="CASCADE",
+            # سابقهٔ ممیزی حقوقی نباید با حذف مقاله پاک شود؛ حذف مقاله تا
+            # تعیین تکلیف رویدادها (بایگانی/حذف نرم) با RESTRICT رد می‌شود.
+            ondelete="RESTRICT",
         ),
         sa.ForeignKeyConstraint(
             ["reviewer_id"],
@@ -149,7 +151,7 @@ def upgrade() -> None:
         sa.UniqueConstraint("operation_id", name=op.f("uq_wordpress_publication_operation")),
         sa.UniqueConstraint("wordpress_post_id", name=op.f("uq_wordpress_publication_post")),
         sa.CheckConstraint(
-            "status IN ('creating', 'uncertain', 'failed', 'created')",
+            "status IN ('creating', 'uncertain', 'conflict', 'failed', 'created')",
             name=op.f("ck_wordpress_publications_wordpress_publication_status"),
         ),
     )
