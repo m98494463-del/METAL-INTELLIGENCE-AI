@@ -1,0 +1,204 @@
+"""آزمون Worker پردازش منابع با دریافت شبیه‌سازی‌شده."""
+
+import uuid
+from dataclasses import dataclass
+
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from metal_intelligence.db.base import Base
+from metal_intelligence.fetching.http import FetchError
+from metal_intelligence.models import Article, Source
+from metal_intelligence.worker import run_once
+
+
+@dataclass(frozen=True)
+class FakeFetchResponse:
+    final_url: str
+    headers: dict[str, str]
+    body: bytes
+
+
+HTML_PAGE = (
+    b"<html><head><title>Copper 2026</title>"
+    b"<meta property='article:published_time' content='2026-12-01T08:00:00Z'>"
+    b"</head><body><p>Copper demand increased.</p></body></html>"
+)
+
+
+@pytest.fixture
+def session_factory():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    try:
+        factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+        yield factory
+    finally:
+        engine.dispose()
+
+
+def _add_source(session: Session, url: str, *, enabled: bool = True) -> Source:
+    source = Source(name=f"Source {url}", url=url, enabled=enabled)
+    session.add(source)
+    session.commit()
+    return source
+
+
+def test_worker_extracts_and_persists_articles(session_factory):
+    with session_factory() as session:
+        source = _add_source(session, "https://example.com/copper-news")
+
+    calls: list[str] = []
+
+    def fake_fetch(url, **kwargs):
+        calls.append(url)
+        return FakeFetchResponse(
+            final_url="https://example.com/copper-news/final",
+            headers={"content-type": "text/html; charset=utf-8"},
+            body=HTML_PAGE,
+        )
+
+    summary = run_once(session_factory, fetch=fake_fetch)
+
+    assert summary.extracted == 1
+    assert summary.failed == 0
+    assert summary.processed == 1
+    assert calls == ["https://example.com/copper-news"]
+
+    with session_factory() as session:
+        article = session.scalar(select(Article))
+        assert article is not None
+        assert article.url == "https://example.com/copper-news/final"
+        assert article.title == "Copper 2026"
+        assert article.status == "extracted"
+        assert "Copper demand increased." in article.extracted_text
+        assert article.published_at is not None
+        assert article.source_id == source.id
+        assert summary.outcomes[0].article_id == article.id
+
+
+def test_worker_is_idempotent_across_reruns(session_factory):
+    with session_factory() as session:
+        _add_source(session, "https://example.com/copper-news")
+
+    def fake_fetch(url, **kwargs):
+        return FakeFetchResponse(
+            final_url="https://example.com/copper-news/final",
+            headers={},
+            body=HTML_PAGE,
+        )
+
+    first = run_once(session_factory, fetch=fake_fetch)
+    second = run_once(session_factory, fetch=fake_fetch)
+
+    assert first.extracted == 1
+    assert second.extracted == 0
+    assert second.skipped == 1
+    assert second.processed == 0
+
+    with session_factory() as session:
+        assert len(session.scalars(select(Article)).all()) == 1
+
+
+def test_worker_skips_disabled_sources(session_factory):
+    with session_factory() as session:
+        _add_source(session, "https://example.com/disabled", enabled=False)
+
+    def unexpected_fetch(url, **kwargs):
+        raise AssertionError("Disabled sources must not be fetched.")
+
+    summary = run_once(session_factory, fetch=unexpected_fetch)
+
+    assert summary.processed == 0
+    assert summary.skipped == 0
+    assert summary.outcomes == ()
+
+
+def test_worker_does_not_persist_transient_fetch_failures(session_factory):
+    with session_factory() as session:
+        source = _add_source(session, "https://example.com/broken")
+
+    def failing_fetch(url, **kwargs):
+        raise FetchError("Connection refused.")
+
+    summary = run_once(session_factory, fetch=failing_fetch)
+
+    assert summary.extracted == 0
+    assert summary.failed == 1
+    assert summary.outcomes[0].error == "FetchError"
+    assert summary.outcomes[0].source_id == source.id
+
+    # خطای گذرا ذخیره نمی‌شود تا اجرای بعدی دوباره تلاش کند.
+    with session_factory() as session:
+        assert session.scalars(select(Article)).all() == []
+
+    summary_again = run_once(session_factory, fetch=failing_fetch)
+    assert summary_again.failed == 1
+
+
+def test_worker_deduplicates_sources_redirecting_to_same_article(session_factory):
+    with session_factory() as session:
+        _add_source(session, "https://example.com/feed-a")
+        _add_source(session, "https://example.com/feed-b")
+
+    def fake_fetch(url, **kwargs):
+        return FakeFetchResponse(
+            final_url="https://example.com/shared-article",
+            headers={},
+            body=HTML_PAGE,
+        )
+
+    summary = run_once(session_factory, fetch=fake_fetch)
+
+    assert summary.extracted == 1
+    assert summary.skipped == 1
+
+    with session_factory() as session:
+        assert len(session.scalars(select(Article)).all()) == 1
+
+
+def test_worker_limit_restricts_processed_sources(session_factory):
+    with session_factory() as session:
+        _add_source(session, "https://example.com/a")
+        _add_source(session, "https://example.com/b")
+
+    def fake_fetch(url, **kwargs):
+        return FakeFetchResponse(final_url=url, headers={}, body=HTML_PAGE)
+
+    summary = run_once(session_factory, fetch=fake_fetch, limit=1)
+
+    assert summary.processed == 1
+    assert summary.extracted == 1
+
+    with session_factory() as session:
+        assert len(session.scalars(select(Article)).all()) == 1
+
+
+def test_worker_rejects_invalid_limit(session_factory):
+    with pytest.raises(ValueError):
+        run_once(session_factory, limit=-1)
+    with pytest.raises(ValueError):
+        run_once(session_factory, limit=True)
+
+
+def test_worker_uses_real_fetch_url_by_default():
+    import inspect
+
+    from metal_intelligence.fetching import fetch_url as real_fetch_url
+    from metal_intelligence.worker import run_once as real_run_once
+
+    signature = inspect.signature(real_run_once)
+    assert signature.parameters["fetch"].default is real_fetch_url
+
+
+def test_worker_summary_ids_are_uuids(session_factory):
+    with session_factory() as session:
+        _add_source(session, "https://example.com/ids")
+
+    def fake_fetch(url, **kwargs):
+        return FakeFetchResponse(final_url=url, headers={}, body=HTML_PAGE)
+
+    summary = run_once(session_factory, fetch=fake_fetch)
+
+    assert isinstance(summary.outcomes[0].source_id, uuid.UUID)
