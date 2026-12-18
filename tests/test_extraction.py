@@ -2,7 +2,11 @@
 
 import pytest
 
-from metal_intelligence.extraction import ExtractionError, extract_article
+from metal_intelligence.extraction import (
+    ExtractionError,
+    UnsupportedContentTypeError,
+    extract_article,
+)
 
 HTML_SAMPLE = b"""<!doctype html>
 <html>
@@ -179,6 +183,47 @@ def test_garbage_published_time_is_ignored():
     assert result.published_at is None
 
 
+def test_explicit_meta_beats_time_element():
+    # <time> قدیمی مقالهٔ مرتبط در سند نباید بر متای صریح انتشار غلبه کند.
+    document = (
+        b"<html><head>"
+        b"<meta property='article:published_time' content='2026-12-17T10:52:10Z'>"
+        b"</head><body>"
+        b"<article><p>Text.</p>"
+        b"<time datetime='2020-01-02T03:04:05Z'>Jan 2</time></article>"
+        b"</body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is not None
+    assert result.published_at.year == 2026
+
+
+def test_time_element_used_when_no_explicit_meta():
+    document = (
+        b"<html><body><article>"
+        b"<time datetime='2026-01-02T03:04:05+02:00'>Jan 2</time><p>Text.</p>"
+        b"</article></body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is not None
+    assert result.published_at.year == 2026
+
+
+def test_time_inside_layout_sections_is_not_collected():
+    # <time> در فهرست مقاله‌های مرتبط (aside) کاندیدای انتشار نیست.
+    document = (
+        b"<html><body>"
+        b"<aside><time datetime='2020-01-02T03:04:05Z'>Related</time></aside>"
+        b"<p>Text.</p>"
+        b"</body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is None
+
+
 def test_malformed_html_still_yields_paragraphs():
     document = b"<html><body><p>Unclosed paragraph <b>bold"
     result = extract_article(document)
@@ -225,3 +270,54 @@ def test_unclosed_li_items_are_implicitly_closed():
     result = extract_article(document)
 
     assert result.paragraphs == ("alpha", "beta")
+
+
+def test_non_html_content_type_is_rejected():
+    # پاسخ باینری (نظیر PDF) پیش از هر پردازشی رد می‌شود.
+    document = b"%PDF-1.7 fake binary content"
+    with pytest.raises(UnsupportedContentTypeError) as exc_info:
+        extract_article(document, headers={"content-type": "application/pdf"})
+
+    assert isinstance(exc_info.value, ExtractionError)
+
+
+def test_binary_content_type_rejected_even_with_html_like_body():
+    document = b"<html><body><p>Text.</p></body></html>"
+    with pytest.raises(UnsupportedContentTypeError):
+        extract_article(document, headers={"content-type": "application/octet-stream"})
+
+
+def test_content_type_checked_case_insensitively():
+    document = b"<html><body><p>Text.</p></body></html>"
+    with pytest.raises(UnsupportedContentTypeError):
+        extract_article(document, headers={"Content-Type": "application/pdf"})
+
+
+def test_html_content_types_are_accepted():
+    document = b"<html><body><p>Text.</p></body></html>"
+    for content_type in (
+        "text/html",
+        "text/html; charset=utf-8",
+        "application/xhtml+xml; charset=utf-8",
+    ):
+        result = extract_article(document, headers={"content-type": content_type})
+        assert result.paragraphs == ("Text.",)
+
+
+def test_missing_content_type_header_is_accepted():
+    # بعضی سرورها Content-Type نمی‌فرستند؛ نبود هدر رد نمی‌شود.
+    document = b"<html><body><p>Text.</p></body></html>"
+    result = extract_article(document, headers={})
+
+    assert result.paragraphs == ("Text.",)
+
+
+def test_http_header_charset_checked_case_insensitively():
+    # سرورها گاهی هدر را با «Content-Type» می‌فرستند؛ خواندن charset هم باید
+    # بدون حساسیت به بزرگی حروف باشد.
+    document = (
+        "<html><head><meta charset='windows-1255'></head><body><p>مسی درخشان</p></body></html>"
+    ).encode()
+    result = extract_article(document, headers={"Content-Type": "text/html; charset=utf-8"})
+
+    assert "مسی درخشان" in result.text

@@ -43,6 +43,14 @@ class EmptyArticleError(ExtractionError):
     """
 
 
+class UnsupportedContentTypeError(ExtractionError):
+    """پاسخ با Content-Type غیر HTML است (نظیر PDF یا دادهٔ باینری).
+
+    برخلاف EmptyArticleError گذرا نیست: هر تلاش مجدد همان پاسخ را
+    می‌گیرد، بنابراین پردازش دوباره نتیجهٔ متفاوتی ندارد.
+    """
+
+
 @dataclass(frozen=True)
 class ExtractedArticle:
     """نتیجهٔ استخراج محتوا از یک سند HTML."""
@@ -69,7 +77,10 @@ class _ParserState:
     paragraph_depth: int = 0
     layout_depth: int = 0
     skip_depth: int = 0
-    published_candidates: list[str] = field(default_factory=list)
+    # متادیتای صریح انتشار و عنصرهای <time> جدا جمع می‌شوند؛
+    # اولویت با متادیتای صریح است (بخش اولویت در extract_article).
+    meta_published_candidates: list[str] = field(default_factory=list)
+    time_candidates: list[str] = field(default_factory=list)
 
 
 # عناصری که متن آن‌ها هرگز وارد خروجی نمی‌شود.
@@ -130,7 +141,10 @@ class _ArticleHTMLParser(HTMLParser):
         elif normalized_tag == "time":
             datetime_value = attribute_map.get("datetime")
             if datetime_value:
-                state.published_candidates.append(datetime_value)
+                # <time> داخل بخش‌های چیدمان (نظیر فهرست مقاله‌های مرتبط در
+                # aside) متعلق به این مقاله نیست و کاندیدای انتشار نمی‌شود.
+                if not state.layout_depth:
+                    state.time_candidates.append(datetime_value)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag.lower() == "meta":
@@ -180,7 +194,7 @@ class _ArticleHTMLParser(HTMLParser):
             return
         for key, expected in _META_PUBLISHED_PROPERTIES:
             if attribute_map.get(key, "").lower() == expected.lower():
-                state.published_candidates.append(content)
+                state.meta_published_candidates.append(content)
                 return
 
     def _flush_paragraph(self) -> None:
@@ -190,7 +204,9 @@ class _ArticleHTMLParser(HTMLParser):
         if paragraph:
             state.paragraphs.append(paragraph)
 
-    def result(self) -> tuple[str | None, tuple[str, ...], list[str]]:
+    def result(
+        self,
+    ) -> tuple[str | None, tuple[str, ...], list[str], list[str]]:
         state = self.state
         if state.paragraph_depth:
             self._flush_paragraph()
@@ -199,14 +215,19 @@ class _ArticleHTMLParser(HTMLParser):
         if title is None:
             title = _clean_text("".join(state.h1_parts)) or None
 
-        return title, tuple(state.paragraphs), state.published_candidates
+        return (
+            title,
+            tuple(state.paragraphs),
+            state.meta_published_candidates,
+            state.time_candidates,
+        )
 
 
 def _decode_body(body: bytes, headers: Mapping[str, str] | None) -> str:
     """بدنهٔ بایت‌ها را با ترتیب charset هدر HTTP، متا و UTF-8 رمزگشایی می‌کند."""
     declared: str | None = None
     if headers:
-        content_type = headers.get("content-type", "")
+        content_type = _header_value(headers, "content-type")
         match = re.search(r"charset=([^\s;]+)", content_type, re.IGNORECASE)
         if match:
             declared = match.group(1).strip("\"'")
@@ -253,6 +274,27 @@ def _parse_published_at(candidates: list[str]) -> datetime | None:
     return None
 
 
+# انواع محتوایی که به‌عنوان سند HTML قابل استخراج‌اند.
+_HTML_MEDIA_TYPES = {"text/html", "application/xhtml+xml"}
+
+
+def _header_value(headers: Mapping[str, str], name: str) -> str:
+    """جست‌وجوی هدر بدون حساسیت به بزرگی حروف (پاسخ واقعی و تست‌ها dict ساده)."""
+    direct = headers.get(name)
+    if direct is not None:
+        return direct
+    lowered = name.lower()
+    for key, value in headers.items():
+        if key.lower() == lowered:
+            return value
+    return ""
+
+
+def _media_type_of(content_type: str) -> str:
+    """بخش media type هدر Content-Type را جدا از پارامترها برمی‌گرداند."""
+    return content_type.split(";", 1)[0].strip().lower()
+
+
 def extract_article(
     body: bytes,
     *,
@@ -261,8 +303,10 @@ def extract_article(
 ) -> ExtractedArticle:
     """متن، عنوان و زمان انتشار را از HTML غیرقابل‌اعتماد استخراج می‌کند.
 
-    ورودی باید بایت‌های خام پاسخ HTTP باشد. خروجی فقط متن پاک‌شده است؛
-    هیچ محتوای اجراشدنی از سند منتقل نمی‌شود.
+    ورودی باید بایت‌های خام پاسخ HTTP باشد. اگر هدر Content-Type موجود
+    باشد و نوع آن HTML نباشد (نظیر PDF یا دادهٔ باینری)، پیش از هر پردازشی
+    ``UnsupportedContentTypeError`` پرتاب می‌شود. خروجی فقط متن پاک‌شده
+    است؛ هیچ محتوای اجراشدنی از سند منتقل نمی‌شود.
     """
     if not isinstance(body, (bytes, bytearray)):
         raise ExtractionError("Article body must be bytes.")
@@ -274,6 +318,14 @@ def extract_article(
     if not valid_max_paragraphs:
         raise ValueError("max_paragraphs must be a non-negative integer.")
 
+    if headers is not None:
+        content_type = _header_value(headers, "content-type")
+        media_type = _media_type_of(content_type)
+        # نبود Content-Type پذیرفته می‌شود (بعضی سرورها هدر را نمی‌فرستند)؛
+        # اما اعلام صریح نوع غیر HTML رد می‌شود.
+        if media_type and media_type not in _HTML_MEDIA_TYPES:
+            raise UnsupportedContentTypeError("Response content type is not HTML.")
+
     document = _decode_body(bytes(body), headers)
 
     parser = _ArticleHTMLParser()
@@ -283,14 +335,21 @@ def extract_article(
     except Exception as exc:  # html.parser در برابر ورودی خراب مقاوم است اما برای اطمینان
         raise ExtractionError("Malformed HTML could not be parsed.") from exc
 
-    title, paragraphs, published_candidates = parser.result()
+    title, paragraphs, meta_candidates, time_candidates = parser.result()
 
     if len(paragraphs) > max_paragraphs:
         paragraphs = paragraphs[:max_paragraphs]
 
+    # اولویت تاریخ انتشار: ابتدا متادیتای صریح سند، سپس عنصر <time>.
+    # مقاله‌های مرتبط یا قدیمی ممکن است <time> زودتری در سند داشته باشند؛
+    # ترتیب سند نباید بر اعلام صریح منبع غلبه کند.
+    published_at = _parse_published_at(meta_candidates)
+    if published_at is None:
+        published_at = _parse_published_at(time_candidates)
+
     return ExtractedArticle(
         title=title,
-        published_at=_parse_published_at(published_candidates),
+        published_at=published_at,
         paragraphs=paragraphs,
         text="\n\n".join(paragraphs),
     )
