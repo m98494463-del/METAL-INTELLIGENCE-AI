@@ -68,37 +68,45 @@ def run_once(
                 raise ValueError("limit must be a non-negative integer.")
             query = query.limit(limit)
 
-        sources = session.scalars(query).all()
+        # منابع بلافاصله به مقادیر ساده (شناسه، URL) تبدیل می‌شوند: rollback
+        # همهٔ اشیای ORM بارگذاری‌شده در session را منقضی می‌کند و دسترسی بعدی
+        # به ویژگی‌های آن‌ها refresh از دیتابیس می‌زند؛ اگر اتصال قطع باشد
+        # همان‌جا اجرا متوقف می‌شود.
+        source_rows = [(source.id, source.url) for source in session.scalars(query).all()]
 
-        for source in sources:
-            # مقاله ممکن است مستقیماً (url یا requested_url) یا از طریق
-            # aliasهای URL درخواستی دیگر منابع به همان URL نهایی پیدا شود؛
-            # در هر سه حالت دریافت مجدد HTTP لازم نیست.
-            existing = session.scalar(
-                select(Article).where(
-                    or_(Article.url == source.url, Article.requested_url == source.url)
-                )
-            )
-            if existing is None:
-                alias = session.scalar(
-                    select(ArticleUrlAlias).where(ArticleUrlAlias.requested_url == source.url)
-                )
-                if alias is not None:
-                    existing = session.scalar(select(Article).where(Article.id == alias.article_id))
-            if existing is not None:
-                skipped_count += 1
-                outcomes.append(
-                    SourceOutcome(
-                        source_id=source.id,
-                        source_url=source.url,
-                        ok=True,
-                        article_id=existing.id,
+        for source_id, source_url in source_rows:
+            try:
+                # مقاله ممکن است مستقیماً (url یا requested_url) یا از طریق
+                # aliasهای URL درخواستی دیگر منابع به همان URL نهایی پیدا شود؛
+                # در هر سه حالت دریافت مجدد HTTP لازم نیست. این جست‌وجو و همهٔ
+                # عملیات دیتابیسی دیگرِ مربوط به هر منبع در محدودهٔ مدیریت
+                # خطای همان منبع است تا خطای دیتابیس اجرای کامل را نکند.
+                existing = session.scalar(
+                    select(Article).where(
+                        or_(Article.url == source_url, Article.requested_url == source_url)
                     )
                 )
-                continue
+                if existing is None:
+                    alias = session.scalar(
+                        select(ArticleUrlAlias).where(ArticleUrlAlias.requested_url == source_url)
+                    )
+                    if alias is not None:
+                        existing = session.scalar(
+                            select(Article).where(Article.id == alias.article_id)
+                        )
+                if existing is not None:
+                    skipped_count += 1
+                    outcomes.append(
+                        SourceOutcome(
+                            source_id=source_id,
+                            source_url=source_url,
+                            ok=True,
+                            article_id=existing.id,
+                        )
+                    )
+                    continue
 
-            try:
-                response = fetch(source.url)
+                response = fetch(source_url)
                 requested_url = str(response.requested_url)
                 final_url = str(response.final_url)
                 body = bytes(response.body)
@@ -118,7 +126,7 @@ def run_once(
                         select(ArticleUrlAlias).where(
                             or_(
                                 ArticleUrlAlias.requested_url == requested_url,
-                                ArticleUrlAlias.requested_url == source.url,
+                                ArticleUrlAlias.requested_url == source_url,
                             )
                         )
                     )
@@ -126,7 +134,7 @@ def run_once(
                         session.add(
                             ArticleUrlAlias(
                                 article_id=duplicate.id,
-                                requested_url=source.url,
+                                requested_url=source_url,
                             )
                         )
                         try:
@@ -138,8 +146,8 @@ def run_once(
                     skipped_count += 1
                     outcomes.append(
                         SourceOutcome(
-                            source_id=source.id,
-                            source_url=source.url,
+                            source_id=source_id,
+                            source_url=source_url,
                             ok=True,
                             article_id=duplicate.id,
                         )
@@ -147,7 +155,7 @@ def run_once(
                     continue
 
                 article = Article(
-                    source_id=source.id,
+                    source_id=source_id,
                     requested_url=requested_url,
                     url=final_url,
                     title=extracted.title,
@@ -162,15 +170,15 @@ def run_once(
                 session.add(
                     ArticleUrlAlias(
                         article_id=article.id,
-                        requested_url=source.url,
+                        requested_url=source_url,
                     )
                 )
                 session.commit()
                 extracted_count += 1
                 outcomes.append(
                     SourceOutcome(
-                        source_id=source.id,
-                        source_url=source.url,
+                        source_id=source_id,
+                        source_url=source_url,
                         ok=True,
                         article_id=article.id,
                     )
@@ -181,12 +189,12 @@ def run_once(
                 error_name = type(exc).__name__
                 # URL منبع در لاگ نوشته نمی‌شود؛ ممکن است توکن در query داشته باشد.
                 logger.warning(
-                    "Source processing failed: source_id=%s error=%s", source.id, error_name
+                    "Source processing failed: source_id=%s error=%s", source_id, error_name
                 )
                 outcomes.append(
                     SourceOutcome(
-                        source_id=source.id,
-                        source_url=source.url,
+                        source_id=source_id,
+                        source_url=source_url,
                         ok=False,
                         error=error_name,
                     )
