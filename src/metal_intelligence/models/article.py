@@ -83,9 +83,7 @@ class ArticleUrlAlias(Base):
 
     __tablename__ = "article_url_aliases"
 
-    id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4
-    )
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     article_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("articles.id", ondelete="CASCADE"), nullable=False
     )
