@@ -117,6 +117,42 @@ def test_rejection_requires_a_reason(session_factory):
         )
 
 
+def test_articles_without_extracted_text_cannot_be_reviewed(session_factory):
+    with session_factory() as session:
+        source = Source(name="Empty source", url="https://example.com/empty-feed")
+        reviewer = Reviewer(
+            identity_provider="https://identity.example.test",
+            subject="user-empty",
+            display_name="Reviewer",
+        )
+        session.add_all([source, reviewer])
+        session.flush()
+        article = Article(
+            source_id=source.id,
+            requested_url="https://example.com/empty-story",
+            url="https://example.com/empty-story",
+            extracted_text="  \n\n ",
+            status="extracted",
+        )
+        session.add(article)
+        session.commit()
+        article_id = article.id
+
+    with pytest.raises(ArticleNotReviewableError, match="without extracted text"):
+        decide_article_review(
+            session_factory,
+            article_id=article_id,
+            identity=VerifiedReviewerIdentity(
+                issuer="https://identity.example.test", subject="user-empty"
+            ),
+            decision="approved",
+        )
+
+    with session_factory() as session:
+        assert session.get(Article, article_id).review_status == "pending"
+        assert session.scalars(select(ArticleReviewEvent)).all() == []
+
+
 def test_review_decision_is_final_and_cannot_be_overwritten(session_factory):
     article_id, _ = create_article_and_reviewer(session_factory)
     identity = VerifiedReviewerIdentity(issuer="https://identity.example.test", subject="user-123")
