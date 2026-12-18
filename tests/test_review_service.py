@@ -8,6 +8,7 @@ from metal_intelligence.db.base import Base
 from metal_intelligence.models import Article, ArticleReviewEvent, Reviewer, Source
 from metal_intelligence.services.reviews import (
     ArticleAlreadyReviewedError,
+    ArticleNotReviewableError,
     UnknownReviewerError,
     VerifiedReviewerIdentity,
     decide_article_review,
