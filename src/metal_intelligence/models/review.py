@@ -11,8 +11,8 @@ from sqlalchemy import (
     Index,
     String,
     Text,
-    Uuid,
     UniqueConstraint,
+    Uuid,
     func,
     text,
 )
