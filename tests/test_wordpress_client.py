@@ -1,0 +1,145 @@
+"""آزمون WordPress REST client بدون اتصال شبکه."""
+
+import json
+import uuid
+from io import BytesIO
+from urllib.error import HTTPError
+
+import pytest
+
+from metal_intelligence.wordpress.client import (
+    WordPressClient,
+    WordPressConfigurationError,
+    WordPressHTTPError,
+    WordPressProtocolError,
+    WordPressRedirectError,
+)
+
+
+class FakeResponse:
+    def __init__(self, payload):
+        self.payload = json.dumps(payload).encode()
+        self.closed = False
+
+    def read(self, _limit):
+        return self.payload
+
+    def close(self):
+        self.closed = True
+
+
+class FakeOpener:
+    def __init__(self, response=None, error=None):
+        self.response = response
+        self.error = error
+        self.request = None
+        self.timeout = None
+
+    def open(self, request, timeout):
+        self.request = request
+        self.timeout = timeout
+        if self.error is not None:
+            raise self.error
+        return self.response
+
+
+def make_client(opener):
+    return WordPressClient(
+        base_url="https://cms.example.test/site/",
+        username="api-user",
+        application_password="abcd efgh ijkl mnop",
+        timeout=7,
+        opener=opener,
+    )
+
+
+def test_create_draft_posts_only_operation_id_title_and_content():
+    operation_id = uuid.uuid4()
+    opener = FakeOpener(
+        response=FakeResponse(
+            {
+                "id": 91,
+                "status": "draft",
+                "link": "https://cms.example.test/?p=91",
+                "operation_id": str(operation_id),
+            }
+        )
+    )
+    client = make_client(opener)
+
+    result = client.create_draft(
+        operation_id=operation_id,
+        title="Copper outlook",
+        content="<p>Safe text</p>",
+    )
+
+    assert result.post_id == 91
+    assert result.status == "draft"
+    assert opener.request.full_url == (
+        "https://cms.example.test/site/wp-json/metal-intelligence/v1/drafts"
+    )
+    assert opener.request.get_method() == "POST"
+    payload = json.loads(opener.request.data.decode())
+    assert payload == {
+        "operation_id": str(operation_id),
+        "title": "Copper outlook",
+        "content": "<p>Safe text</p>",
+    }
+    assert "status" not in payload
+    assert opener.request.get_header("Authorization").startswith("Basic ")
+    assert opener.timeout == 7
+
+
+def test_client_rejects_non_https_or_credentials_in_base_url():
+    with pytest.raises(WordPressConfigurationError):
+        WordPressClient(
+            base_url="http://cms.example.test",
+            username="user",
+            application_password="password",
+        )
+    with pytest.raises(WordPressConfigurationError):
+        WordPressClient(
+            base_url="https://user:pass@cms.example.test",
+            username="user",
+            application_password="password",
+        )
+
+
+def test_client_does_not_follow_redirects():
+    error = HTTPError(
+        "https://cms.example.test/wp-json/route",
+        302,
+        "Found",
+        {},
+        BytesIO(b""),
+    )
+    client = make_client(FakeOpener(error=error))
+
+    with pytest.raises(WordPressRedirectError):
+        client.create_draft(operation_id=uuid.uuid4(), title="Title", content="<p>Body</p>")
+
+
+@pytest.mark.parametrize("status_code", [401, 403, 429, 500, 503])
+def test_http_errors_are_returned_without_response_body_or_credentials(status_code):
+    error = HTTPError(
+        "https://cms.example.test/route", status_code, "Error", {}, BytesIO(b"secret")
+    )
+    client = make_client(FakeOpener(error=error))
+
+    with pytest.raises(WordPressHTTPError) as caught:
+        client.create_draft(operation_id=uuid.uuid4(), title="Title", content="<p>Body</p>")
+
+    assert caught.value.status_code == status_code
+    assert "secret" not in str(caught.value)
+
+
+def test_client_requires_server_to_confirm_draft_and_operation_id():
+    operation_id = uuid.uuid4()
+    client = make_client(
+        FakeOpener(
+            response=FakeResponse({"id": 1, "status": "publish", "operation_id": str(operation_id)})
+        )
+    )
+
+    with pytest.raises(WordPressProtocolError):
+        client.create_draft(operation_id=operation_id, title="Title", content="<p>Body</p>")

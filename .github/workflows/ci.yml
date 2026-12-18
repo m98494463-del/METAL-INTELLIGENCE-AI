@@ -59,3 +59,16 @@ jobs:
         run: uv run --locked python -m metal_intelligence db-check
       - name: اجرای تست‌ها
         run: uv run --locked pytest -q
+  plugin-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: دریافت کد
+        uses: actions/checkout@v4
+      - name: آماده‌سازی PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.2"
+          coverage: none
+      - name: بررسی نحوی افزونهٔ WordPress
+        run: |
+          php -l wordpress-plugin/metal-intelligence-idempotency/metal-intelligence-idempotency.php
