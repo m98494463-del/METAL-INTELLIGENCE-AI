@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from metal_intelligence.db.base import Base
 from metal_intelligence.fetching.http import FetchError
-from metal_intelligence.models import Article, Source
+from metal_intelligence.models import Article, ArticleUrlAlias, Source
 from metal_intelligence.worker import run_once
 
 
@@ -187,13 +187,64 @@ def test_worker_deduplicates_sources_redirecting_to_same_article(session_factory
             body=HTML_PAGE,
         )
 
-    summary = run_once(session_factory, fetch=fake_fetch)
+    calls: list[str] = []
 
-    assert summary.extracted == 1
-    assert summary.skipped == 1
+    def counting_fetch(url, **kwargs):
+        calls.append(url)
+        return fake_fetch(url, **kwargs)
+
+    first = run_once(session_factory, fetch=counting_fetch)
+    second = run_once(session_factory, fetch=counting_fetch)
+
+    # اجرای اول: هر دو منبع دریافت می‌شوند اما تنها یک مقاله ساخته می‌شود.
+    assert first.extracted == 1
+    assert first.skipped == 1
+    assert sorted(calls) == ["https://example.com/feed-a", "https://example.com/feed-b"]
+
+    # اجرای دوم: هر دو منبع بدون هیچ درخواست HTTP رد می‌شوند.
+    assert second.extracted == 0
+    assert second.failed == 0
+    assert second.skipped == 2
+    assert second.processed == 0
+    assert calls == ["https://example.com/feed-a", "https://example.com/feed-b"]
 
     with session_factory() as session:
         assert len(session.scalars(select(Article)).all()) == 1
+        aliases = session.scalars(select(ArticleUrlAlias)).all()
+        assert sorted(alias.requested_url for alias in aliases) == [
+            "https://example.com/feed-a",
+            "https://example.com/feed-b",
+        ]
+
+
+def test_worker_finds_article_through_alias(session_factory):
+    with session_factory() as session:
+        source = _add_source(session, "https://example.com/feed-a")
+
+    def fake_fetch(url, **kwargs):
+        return FakeFetchResponse(
+            final_url="https://example.com/shared-article",
+            requested_url=url,
+            headers={},
+            body=HTML_PAGE,
+        )
+
+    first = run_once(session_factory, fetch=fake_fetch)
+
+    # alias ساختگی معادل URL منبع دوم؛ نشان می‌دهد جست‌وجوی alias به مقاله می‌رسد.
+    with session_factory() as session:
+        article = session.scalar(select(Article))
+        session.add(
+            ArticleUrlAlias(article_id=article.id, requested_url="https://example.com/feed-b")
+        )
+        session.commit()
+
+    summary = run_once(session_factory, fetch=fake_fetch)
+
+    assert summary.outcomes[0].article_id == article.id
+    assert summary.outcomes[0].source_id == source.id
+    assert summary.extracted == 0
+    assert len(first.outcomes) == 1
 
 
 def test_worker_limit_restricts_processed_sources(session_factory):

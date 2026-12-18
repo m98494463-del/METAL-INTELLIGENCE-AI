@@ -81,3 +81,31 @@ class Article(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+
+
+class ArticleUrlAlias(Base):
+    """URL درخواستی جایگزین که به همان مقاله می‌رسد.
+
+    چند منبع می‌توانند پس از redirect به یک URL نهایی برسند. برای هر
+    URL درخواستی یک alias ذخیره می‌شود تا اجرای بعدی Worker بتواند همهٔ
+    منابع را بدون دریافت مجدد HTTP شناسایی کند.
+    """
+
+    __tablename__ = "article_url_aliases"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    article_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("articles.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    requested_url: Mapped[str] = mapped_column(String(2048), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )

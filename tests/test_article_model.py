@@ -8,7 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from metal_intelligence.db.base import Base
-from metal_intelligence.models import Article, Source
+from metal_intelligence.models import Article, ArticleUrlAlias, Source
 
 
 @pytest.fixture
@@ -129,3 +129,47 @@ def test_deleting_source_cascades_to_articles(session):
     session.commit()
 
     assert session.scalars(select(Article)).all() == []
+    assert session.scalars(select(ArticleUrlAlias)).all() == []
+
+
+def test_article_url_alias_persists_and_is_unique(session):
+    source = _make_source(session)
+    article = Article(
+        source_id=source.id,
+        requested_url="https://example.com/news/original",
+        url="https://example.com/news/final",
+        extracted_text="Body.",
+    )
+    session.add(article)
+    session.flush()
+    session.add(ArticleUrlAlias(article_id=article.id, requested_url="https://example.com/feed-a"))
+    session.commit()
+
+    stored = session.scalar(
+        select(ArticleUrlAlias).where(ArticleUrlAlias.requested_url == "https://example.com/feed-a")
+    )
+    assert stored is not None
+    assert stored.article_id == article.id
+
+    session.add(ArticleUrlAlias(article_id=article.id, requested_url="https://example.com/feed-a"))
+    with pytest.raises(IntegrityError):
+        session.commit()
+
+
+def test_deleting_article_cascades_to_aliases(session):
+    source = _make_source(session)
+    article = Article(
+        source_id=source.id,
+        requested_url="https://example.com/news/original",
+        url="https://example.com/news/final",
+        extracted_text="Body.",
+    )
+    session.add(article)
+    session.flush()
+    session.add(ArticleUrlAlias(article_id=article.id, requested_url="https://example.com/feed-a"))
+    session.commit()
+
+    session.delete(article)
+    session.commit()
+
+    assert session.scalars(select(ArticleUrlAlias)).all() == []

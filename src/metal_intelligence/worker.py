@@ -13,11 +13,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from metal_intelligence.extraction import ExtractionError, extract_article
 from metal_intelligence.fetching import FetchError, fetch_url
-from metal_intelligence.models import Article, Source
+from metal_intelligence.models import Article, ArticleUrlAlias, Source
 
 logger = logging.getLogger(__name__)
 
@@ -70,13 +71,20 @@ def run_once(
         sources = session.scalars(query).all()
 
         for source in sources:
-            # مقاله ممکن است با URL نهایی (پس از redirect) ذخیره شده باشد؛
-            # جست‌وجو روی هر دو URL از دریافت تکراری HTTP جلوگیری می‌کند.
+            # مقاله ممکن است مستقیماً (url یا requested_url) یا از طریق
+            # aliasهای URL درخواستی دیگر منابع به همان URL نهایی پیدا شود؛
+            # در هر سه حالت دریافت مجدد HTTP لازم نیست.
             existing = session.scalar(
                 select(Article).where(
                     or_(Article.url == source.url, Article.requested_url == source.url)
                 )
             )
+            if existing is None:
+                alias = session.scalar(
+                    select(ArticleUrlAlias).where(ArticleUrlAlias.requested_url == source.url)
+                )
+                if alias is not None:
+                    existing = session.scalar(select(Article).where(Article.id == alias.article_id))
             if existing is not None:
                 skipped_count += 1
                 outcomes.append(
@@ -91,13 +99,37 @@ def run_once(
 
             try:
                 response = fetch(source.url)
+                requested_url = str(response.requested_url)
                 final_url = str(response.final_url)
                 body = bytes(response.body)
                 extracted = extract_article(body, headers=response.headers)
 
-                # اگر URL نهایی (پس از redirect) قبلاً ذخیره شده، مقالهٔ تکراری ساخته نمی‌شود.
+                # اگر URL نهایی (پس از redirect) قبلاً ذخیره شده، مقالهٔ تکراری
+                # ساخته نمی‌شود؛ در عوض URL درخواستی این منبع به‌عنوان alias
+                # ثبت می‌شود تا اجرای بعدی بدون دریافت مجدد آن را رد کند.
                 duplicate = session.scalar(select(Article).where(Article.url == final_url))
                 if duplicate is not None:
+                    self_link_exists = session.scalar(
+                        select(ArticleUrlAlias).where(
+                            or_(
+                                ArticleUrlAlias.requested_url == requested_url,
+                                ArticleUrlAlias.requested_url == source.url,
+                            )
+                        )
+                    )
+                    if self_link_exists is None:
+                        session.add(
+                            ArticleUrlAlias(
+                                article_id=duplicate.id,
+                                requested_url=source.url,
+                            )
+                        )
+                        try:
+                            session.commit()
+                        except IntegrityError:
+                            # اجرای هم‌زمانِ دیگر alias را ثبت کرده است؛
+                            # نتیجهٔ نهایی یکسان است و رکورد تکراری ساخته نمی‌شود.
+                            session.rollback()
                     skipped_count += 1
                     outcomes.append(
                         SourceOutcome(
@@ -111,7 +143,7 @@ def run_once(
 
                 article = Article(
                     source_id=source.id,
-                    requested_url=str(response.requested_url),
+                    requested_url=requested_url,
                     url=final_url,
                     title=extracted.title,
                     published_at=extracted.published_at,
@@ -119,6 +151,15 @@ def run_once(
                     status="extracted",
                 )
                 session.add(article)
+                session.flush()
+                # URL درخواستی این منبع نیز alias ثبت می‌شود تا حتی اگر منبع
+                # بعداً به URL دیگری تغییر کند یا حذف شود، شناسایی بدون HTTP ممکن بماند.
+                session.add(
+                    ArticleUrlAlias(
+                        article_id=article.id,
+                        requested_url=source.url,
+                    )
+                )
                 session.commit()
                 extracted_count += 1
                 outcomes.append(

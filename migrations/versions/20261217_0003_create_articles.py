@@ -74,9 +74,33 @@ def upgrade() -> None:
         ["status"],
         unique=False,
     )
+    op.create_table(
+        "article_url_aliases",
+        sa.Column("id", sa.Uuid(as_uuid=True), nullable=False),
+        sa.Column("article_id", sa.Uuid(as_uuid=True), nullable=False),
+        sa.Column("requested_url", sa.String(length=2048), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("CURRENT_TIMESTAMP"),
+            nullable=False,
+        ),
+        sa.ForeignKeyConstraint(
+            ["article_id"],
+            ["articles.id"],
+            name=op.f("fk_article_url_aliases_article_id_articles"),
+            ondelete="CASCADE",
+        ),
+        sa.PrimaryKeyConstraint("id", name=op.f("pk_article_url_aliases")),
+        sa.UniqueConstraint(
+            "requested_url",
+            name=op.f("uq_article_url_aliases_requested_url"),
+        ),
+    )
 
 
 def downgrade() -> None:
+    op.drop_table("article_url_aliases")
     op.drop_index("ix_articles_status", table_name="articles")
     op.drop_index("ix_articles_requested_url", table_name="articles")
     op.drop_index("ix_articles_source_id", table_name="articles")
