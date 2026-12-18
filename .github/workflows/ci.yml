@@ -103,6 +103,8 @@ jobs:
             rewrite flush --hard
           APP_PASSWORD=$(docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://localhost:8090 \
             user application-password create metal-ai acceptance --porcelain)
+          # رمز آزمون در لاگ‌های CI ماسک می‌شود.
+          echo "::add-mask::${APP_PASSWORD}"
           {
             echo "METAL_AI_ACCEPTANCE_BASE_URL=http://localhost:8090"
             echo "METAL_AI_ACCEPTANCE_USERNAME=metal-ai"
