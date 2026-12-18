@@ -1,0 +1,154 @@
+"""انتشار idempotent مقالهٔ تأییدشده به‌صورت WordPress Draft."""
+
+from __future__ import annotations
+
+import html
+import uuid
+from dataclasses import dataclass
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from metal_intelligence.models import Article, WordPressPublication
+from metal_intelligence.wordpress.client import (
+    WordPressClient,
+    WordPressDraft,
+    WordPressError,
+    WordPressHTTPError,
+    WordPressProtocolError,
+)
+
+
+class PublicationError(Exception):
+    """خطای گردش ایجاد WordPress Draft."""
+
+
+class ArticleNotApprovedError(PublicationError):
+    """فقط مقالهٔ تأییدشده قابل ارسال است."""
+
+
+class PublicationNotFoundError(PublicationError):
+    """رکورد عملیات انتشار پس از درخواست پیدا نشد."""
+
+
+@dataclass(frozen=True)
+class PublicationResult:
+    article_id: uuid.UUID
+    operation_id: uuid.UUID
+    wordpress_post_id: int
+    wordpress_url: str | None
+    status: str
+
+
+def _render_safe_content(article: Article) -> str:
+    """متن استخراج‌شده را به HTML ساده تبدیل می‌کند؛ ورودی HTML تفسیر نمی‌شود."""
+    paragraphs = [part.strip() for part in article.extracted_text.split("\n\n") if part.strip()]
+    rendered = [f"<p>{html.escape(paragraph)}</p>" for paragraph in paragraphs]
+    rendered.append(f"<p>Source: {html.escape(article.url)}</p>")
+    return "\n".join(rendered)
+
+
+def _error_code(error: WordPressError) -> tuple[str, str]:
+    if isinstance(error, WordPressHTTPError):
+        code = f"http_{error.status_code}"
+        uncertain = error.status_code in {408, 409, 429} or error.status_code >= 500
+        return code, "uncertain" if uncertain else "failed"
+    return type(error).__name__.lower(), "uncertain"
+
+
+def create_wordpress_draft(
+    session_factory: sessionmaker[Session],
+    *,
+    article_id: uuid.UUID,
+    client: WordPressClient,
+) -> PublicationResult:
+    """برای مقالهٔ تأییدشده Draft می‌سازد و retry را با همان operation_id انجام می‌دهد.
+
+    Endpoint افزونهٔ همراه مخزن operation_id را در سمت WordPress یکتا و اتمیک
+    اعمال می‌کند. در خطای انتقال، رکورد در وضعیت uncertain می‌ماند؛ retry فقط
+    همان operation_id را می‌فرستد و endpoint باید Draft قبلی را بازگرداند.
+    """
+    with session_factory() as session:
+        with session.begin():
+            article = session.scalar(
+                select(Article).where(Article.id == article_id).with_for_update()
+            )
+            if article is None or article.review_status != "approved":
+                raise ArticleNotApprovedError("Article must exist and be approved.")
+            if article.status != "extracted":
+                raise ArticleNotApprovedError("Only extracted articles can be sent to WordPress.")
+
+            publication = session.scalar(
+                select(WordPressPublication)
+                .where(WordPressPublication.article_id == article_id)
+                .with_for_update()
+            )
+            if publication is not None and publication.status == "created":
+                if publication.wordpress_post_id is None:
+                    raise PublicationNotFoundError("Created publication has no WordPress post ID.")
+                return PublicationResult(
+                    article_id=article_id,
+                    operation_id=publication.operation_id,
+                    wordpress_post_id=publication.wordpress_post_id,
+                    wordpress_url=publication.wordpress_url,
+                    status=publication.status,
+                )
+
+            if publication is None:
+                publication = WordPressPublication(
+                    article_id=article_id,
+                    operation_id=uuid.uuid4(),
+                    status="creating",
+                    attempt_count=1,
+                )
+                session.add(publication)
+                session.flush()
+            else:
+                publication.status = "creating"
+                publication.attempt_count += 1
+                publication.last_error = None
+
+            publication_id = publication.id
+            operation_id = publication.operation_id
+            title = article.title or article.url
+            content = _render_safe_content(article)
+
+    try:
+        draft: WordPressDraft = client.create_draft(
+            operation_id=operation_id,
+            title=title,
+            content=content,
+        )
+        if (
+            draft.status != "draft"
+            or isinstance(draft.post_id, bool)
+            or not isinstance(draft.post_id, int)
+            or draft.post_id <= 0
+        ):
+            raise WordPressProtocolError("WordPress did not return a valid Draft.")
+    except WordPressError as exc:
+        error_code, state = _error_code(exc)
+        with session_factory() as session:
+            with session.begin():
+                publication = session.get(WordPressPublication, publication_id)
+                if publication is not None:
+                    publication.status = state
+                    publication.last_error = error_code[:200]
+        raise
+
+    with session_factory() as session:
+        with session.begin():
+            publication = session.get(WordPressPublication, publication_id)
+            if publication is None:
+                raise PublicationNotFoundError("Publication operation disappeared.")
+            publication.wordpress_post_id = draft.post_id
+            publication.wordpress_url = draft.url
+            publication.status = "created"
+            publication.last_error = None
+            return PublicationResult(
+                article_id=article_id,
+                operation_id=operation_id,
+                wordpress_post_id=draft.post_id,
+                wordpress_url=draft.url,
+                status="created",
+            )
