@@ -85,7 +85,7 @@ Application Password فقط روی HTTPS استفاده می‌شود. کلای�
 
 برای جلوگیری از Draft تکراری پس از timeout، این پروژه به افزونهٔ همراه مخزن نیاز دارد: `wordpress-plugin/metal-intelligence-idempotency`. افزونه endpoint اختصاصی `/wp-json/metal-intelligence/v1/drafts` را فراهم می‌کند، `operation_id` را در جدول دارای کلید اصلی یکتا ثبت می‌کند و ساخت پست، meta و نگاشت عملیات را در یک تراکنش دیتابیس انجام می‌دهد. افزونه وضعیت پست را در سمت سرور به `draft` محدود می‌کند؛ کلاینت عمومی `/wp/v2/posts` به‌عنوان مسیر جایگزین استفاده نمی‌شود.
 
-برای نصب، پوشهٔ افزونه را در `wp-content/plugins` قرار دهید و آن را در پنل WordPress فعال کنید. جداول `wp_posts`، `wp_postmeta` و جدول افزونه باید از موتور تراکنشی مانند InnoDB استفاده کنند. برای Application Password یک کاربر اختصاصی با حداقل مجوز لازم بسازید. جزئیات قرارداد endpoint و محدودیت تراکنش در `wordpress-plugin/README.md` آمده است.
+برای نصب، پوشهٔ افزونه را در `wp-content/plugins` قرار دهید و آن را در پنل WordPress فعال کنید. افزونه جدول خودش را با InnoDB می‌سازد و پیش از هر درخواست موتور ذخیره‌سازی `wp_posts`، `wp_postmeta` و جدول افزونه را بررسی می‌کند؛ اگر هرکدام InnoDB نباشد یا قابل‌بررسی نباشد، endpoint با خطای امن متوقف می‌شود. برای Application Password یک کاربر اختصاصی با حداقل مجوز لازم بسازید. جزئیات قرارداد endpoint و محدودیت تراکنش در `wordpress-plugin/README.md` آمده است.
 
 عملیات هر مقاله در جدول `wordpress_publications` ثبت می‌شود. `operation_id` در retryها ثابت می‌ماند. timeout یا پاسخ مبهم به وضعیت `uncertain` می‌رود و درخواست بعدی با همان شناسه به endpoint idempotent ارسال می‌شود. موفقیت فقط وقتی ثبت می‌شود که WordPress شناسهٔ پست و وضعیت `draft` را تأیید کند.
 
