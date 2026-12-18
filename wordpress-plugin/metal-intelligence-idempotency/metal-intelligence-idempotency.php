@@ -123,12 +123,11 @@ function metal_intelligence_create_draft(WP_REST_Request $request) {
             $table,
             array(
                 'operation_id' => $operation_id,
-                'post_id' => null,
                 'state' => 'creating',
                 'created_at' => $now,
                 'updated_at' => $now,
             ),
-            array('%s', '%d', '%s', '%s', '%s')
+            array('%s', '%s', '%s', '%s')
         );
 
         // A duplicate primary key waits for a concurrent transaction, then the
