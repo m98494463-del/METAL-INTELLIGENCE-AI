@@ -118,6 +118,8 @@ def test_approved_article_creates_one_draft_and_retry_is_noop(session_factory):
         publication = session.scalar(select(WordPressPublication))
         assert publication.status == "created"
         assert publication.attempt_count == 1
+        article = session.get(Article, article_id)
+        assert article.status == "extracted"
 
 
 def test_uncertain_retry_reuses_same_operation_id(session_factory):
