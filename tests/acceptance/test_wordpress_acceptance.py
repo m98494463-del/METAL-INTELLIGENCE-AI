@@ -130,19 +130,22 @@ def test_concurrent_same_operation_creates_single_post(client: WordPressClient):
     assert len(set(post_ids)) == 1, f"seen errors: {seen_errors}"
     # فقط خطاهای گذرای 500 ممکن بوده؛ 409 قطعی در هم‌زمانی یعنی باگ افزونه.
     assert all(code == "HTTP 500" for code in seen_errors), f"seen errors: {seen_errors}"
-    # شمارش مستقل سمت سرور: دقیقاً یک پست با این operation_id.
-    # post list به‌طور پیش‌فرض post_status=any دارد که draft را (چون
-    # exclude_from_search=true است) مستثنا می‌کند؛ پس وضعیت صریح می‌دهیم.
-    ids = _wpcli(
-        "post",
-        "list",
-        "--post_type=post",
-        "--post_status=draft",
-        "--meta_key=_metal_intelligence_operation_id",
-        f"--meta_value={operation_id}",
-        "--field=ids",
+    # شمارش مستقل سمت سرور با کوئری مستقیم SQL (مستقل از WP_Query):
+    # دقیقاً یک پست باید با این operation_id نگاشت شده باشد.
+    prefix = _wpcli("db", "prefix").strip()
+    count_raw = _wpcli(
+        "db",
+        "query",
+        "--skip-column-names",
+        f"SELECT COUNT(*) FROM {prefix}posts p "
+        f"INNER JOIN {prefix}postmeta m ON m.post_id = p.ID "
+        f"WHERE m.meta_key = '_metal_intelligence_operation_id' "
+        f"AND m.meta_value = '{operation_id}'",
     )
-    assert len(ids.split()) == 1
+    assert count_raw.strip() == "1", (
+        f"mapped-post SQL count: {count_raw!r}; draft post ids: "
+        f"{_wpcli('post', 'list', '--post_type=post', '--post_status=draft', '--format=ids')!r}"
+    )
 
 
 def test_modified_post_returns_deterministic_409(client: WordPressClient):
