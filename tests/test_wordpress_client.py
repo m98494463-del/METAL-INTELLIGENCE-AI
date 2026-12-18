@@ -137,9 +137,7 @@ def test_client_requires_server_to_confirm_draft_and_operation_id():
     operation_id = uuid.uuid4()
     client = make_client(
         FakeOpener(
-            response=FakeResponse(
-                {"id": 1, "status": "publish", "operation_id": str(operation_id)}
-            )
+            response=FakeResponse({"id": 1, "status": "publish", "operation_id": str(operation_id)})
         )
     )
 
