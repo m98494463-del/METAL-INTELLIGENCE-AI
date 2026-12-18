@@ -31,9 +31,9 @@ services:
       WORDPRESS_DB_NAME: wordpress
       # Application Passwordها روی HTTP فقط در محیط local فعال می‌شوند.
       # image رسمی متغیرهای دلخواه را به define تبدیل نمی‌کند؛ از CONFIG_EXTRA استفاده می‌شود.
+      # توجه: در wp-config.php فقط define مجاز است؛ add_filter هنوز تعریف نشده است.
       WORDPRESS_CONFIG_EXTRA: |
         define( 'WP_ENVIRONMENT_TYPE', 'local' );
-        add_filter( 'wp_is_application_passwords_available', '__return_true' );
     ports:
       - "8090:80"
     volumes:
