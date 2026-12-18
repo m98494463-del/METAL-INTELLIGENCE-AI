@@ -29,6 +29,8 @@ services:
       WORDPRESS_DB_USER: wordpress
       WORDPRESS_DB_PASSWORD: acceptance-db-password
       WORDPRESS_DB_NAME: wordpress
+      # Application Passwordها روی HTTP فقط در محیط local فعال می‌شوند.
+      WORDPRESS_ENVIRONMENT_TYPE: local
     ports:
       - "8090:80"
     volumes:
@@ -50,6 +52,7 @@ services:
       WORDPRESS_DB_USER: wordpress
       WORDPRESS_DB_PASSWORD: acceptance-db-password
       WORDPRESS_DB_NAME: wordpress
+      WORDPRESS_ENVIRONMENT_TYPE: local
     volumes:
       - wp_data:/var/www/html
       - ./wordpress-plugin/metal-intelligence-idempotency:/var/www/html/wp-content/plugins/metal-intelligence-idempotency
