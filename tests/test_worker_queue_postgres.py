@@ -1,0 +1,146 @@
+"""تست‌های هم‌زمانی صف که باید روی PostgreSQL واقعی اجرا شوند."""
+
+from __future__ import annotations
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import delete, inspect, select
+from sqlalchemy.orm import sessionmaker
+
+from metal_intelligence.db.base import Base
+from metal_intelligence.models import IngestionJob, Source
+from metal_intelligence.worker_queue import _claim_next_job, enqueue_enabled_sources
+
+pytestmark = pytest.mark.skipif(
+    not os.getenv("TEST_DATABASE_URL"),
+    reason="TEST_DATABASE_URL is required for PostgreSQL queue tests",
+)
+
+
+def _factory():
+    engine = __import__("sqlalchemy").create_engine(
+        os.environ["TEST_DATABASE_URL"],
+        pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=5,
+    )
+    return engine, sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+def test_concurrent_schedulers_create_one_job_per_source_and_slot():
+    engine, factory = _factory()
+    now = datetime(2026, 12, 19, 10, 0, tzinfo=UTC)
+    source_id = None
+    try:
+        with factory() as session:
+            source = Source(name="Concurrent schedule source", url=f"https://example.com/{uuid4()}")
+            session.add(source)
+            session.commit()
+            source_id = source.id
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            counts = list(
+                executor.map(
+                    lambda _index: enqueue_enabled_sources(factory, now),
+                    range(2),
+                )
+            )
+
+        assert sorted(counts) == [0, 1]
+        with factory() as session:
+            jobs = session.scalars(
+                select(IngestionJob).where(IngestionJob.source_id == source_id)
+            ).all()
+            assert len(jobs) == 1
+            assert jobs[0].scheduled_for == now
+    finally:
+        if source_id is not None:
+            with factory() as session:
+                session.execute(delete(IngestionJob).where(IngestionJob.source_id == source_id))
+                session.execute(delete(Source).where(Source.id == source_id))
+                session.commit()
+        engine.dispose()
+
+
+def test_skip_locked_claims_an_unlocked_job_without_waiting_for_locked_row():
+    engine, factory = _factory()
+    now = datetime(2026, 12, 19, 10, 0, tzinfo=UTC)
+    source_ids: list = []
+    holder = None
+    try:
+        with factory() as session:
+            sources = [
+                Source(name=f"SKIP LOCKED source {index}", url=f"https://example.com/{uuid4()}")
+                for index in range(2)
+            ]
+            session.add_all(sources)
+            session.flush()
+            source_ids = [source.id for source in sources]
+            session.add_all(
+                [
+                    IngestionJob(
+                        source_id=source_id,
+                        scheduled_for=now,
+                        available_at=now,
+                    )
+                    for source_id in source_ids
+                ]
+            )
+            session.commit()
+
+        holder = factory()
+        holder.begin()
+        locked_job = holder.scalar(
+            select(IngestionJob)
+            .where(IngestionJob.source_id == source_ids[0])
+            .with_for_update()
+        )
+        assert locked_job is not None
+
+        claimed = _claim_next_job(factory, now, lease_seconds=60)
+        assert claimed is not None
+        claimed_job_id, claimed_source_id, claimed_attempt, _ = claimed
+        assert claimed_source_id != source_ids[0]
+        assert claimed_attempt == 1
+        assert claimed_job_id != locked_job.id
+
+        with factory() as session:
+            claimed_job = session.get(IngestionJob, claimed_job_id)
+            assert claimed_job is not None
+            assert claimed_job.status == "running"
+            assert claimed_job.lease_expires_at is not None
+    finally:
+        if holder is not None:
+            holder.rollback()
+            holder.close()
+        if source_ids:
+            with factory() as session:
+                session.execute(delete(IngestionJob).where(IngestionJob.source_id.in_(source_ids)))
+                session.execute(delete(Source).where(Source.id.in_(source_ids)))
+                session.commit()
+        engine.dispose()
+
+
+def test_migration_uses_restrict_for_source_and_publication_audit_foreign_keys():
+    engine, _factory_value = _factory()
+    try:
+        inspector = inspect(engine)
+        article_fks = inspector.get_foreign_keys("articles")
+        source_fk = next(fk for fk in article_fks if fk["referred_table"] == "sources")
+        assert source_fk["options"].get("ondelete", "").upper() == "RESTRICT"
+
+        publication_fks = inspector.get_foreign_keys("wordpress_publications")
+        publication_article_fk = next(
+            fk for fk in publication_fks if fk["referred_table"] == "articles"
+        )
+        assert publication_article_fk["options"].get("ondelete", "").upper() == "RESTRICT"
+
+        job_fks = inspector.get_foreign_keys("ingestion_jobs")
+        job_source_fk = next(fk for fk in job_fks if fk["referred_table"] == "sources")
+        assert job_source_fk["options"].get("ondelete", "").upper() == "RESTRICT"
+    finally:
+        engine.dispose()
