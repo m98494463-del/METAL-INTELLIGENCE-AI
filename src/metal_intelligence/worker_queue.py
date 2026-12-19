@@ -650,9 +650,8 @@ def _commit_job_result(
                 status = "pending"
                 delay = min(retry_base_seconds * (2 ** (attempt - 1)), retry_max_seconds)
                 available_at = current + timedelta(seconds=delay)
-            error_type = (
-                fatal_error_type
-                or ("ArticleIdentityConflictError" if identity_conflict else "SourceProcessingError")
+            error_type = fatal_error_type or (
+                "ArticleIdentityConflictError" if identity_conflict else "SourceProcessingError"
             )
         else:
             status = "succeeded"
@@ -668,7 +667,9 @@ def _commit_job_result(
             job.available_at = available_at
         session.commit()
 
-        result_status = "failed" if status == "failed" else "retry" if status == "pending" else "succeeded"
+        result_status = (
+            "failed" if status == "failed" else "retry" if status == "pending" else "succeeded"
+        )
         return JobRunResult(
             status=result_status,
             job_id=job_id,
