@@ -145,24 +145,25 @@ def test_parses_rss_2_0_with_guid_link_title_and_tz_date():
     assert entry_identity_key(guid=first.guid, link=first.link) == "guid:urn:item:1001"
 
 
-def test_parses_atom_1_0_entries():
+def test_parses_atom_1_0_entries_without_promoting_updated():
     entries = parse_feed(ATOM_1_0, base_url=BASE)
 
     assert len(entries) == 1
     entry = entries[0]
     assert entry.guid == "urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6a"
     assert entry.link == "https://wire.example/nickel-2026"
-    assert entry.published_at is not None
-    assert entry.published_at.isoformat().startswith("2026-12-01T09:30:00")
+    # این fixture فقط updated دارد؛ updated نباید published_at شود.
+    assert entry.published_at is None
 
 
-def test_parses_rss_with_xml_namespaces():
+def test_parses_rss_with_xml_namespaces_without_promoting_updated():
     entries = parse_feed(RSS_NAMESPACED, base_url=BASE)
 
     assert len(entries) == 1
     assert entries[0].link == "https://news.example/aluminium"
-    assert entries[0].published_at is not None
-    assert entries[0].published_at.isoformat().startswith("2026-11-30T10:00:00")
+    # dc:date در feedparser به updated_parsed می‌رود؛ بدون pubDate،
+    # published_at باید None بماند.
+    assert entries[0].published_at is None
 
 
 def test_entry_without_guid_uses_normalized_link_as_identity():
@@ -290,3 +291,37 @@ def test_identity_key_requires_at_least_one_stable_identifier():
     assert entry_identity_key(guid="   ", link=None) is None
     assert entry_identity_key(guid="g", link="https://x.example/a") == "guid:g"
     assert entry_identity_key(guid=None, link="https://x.example/a") == ("link:https://x.example/a")
+
+
+def test_atom_published_is_not_replaced_by_updated():
+    body = b"""<?xml version="1.0" encoding="utf-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom"><title>Minerals</title>
+    <entry><id>urn:atom:published</id><title>Published story</title>
+    <link href="https://wire.example/published"/>
+    <published>2026-11-01T09:30:00+03:30</published>
+    <updated>2026-12-01T09:30:00Z</updated></entry></feed>
+    """
+
+    entry = parse_feed(body, base_url=BASE)[0]
+
+    assert entry.published_at is not None
+    assert entry.published_at.tzinfo is not None
+    # published با offset به UTC تبدیل می‌شود؛ updated بعدی استفاده نمی‌شود.
+    assert entry.published_at.isoformat().startswith("2026-11-01T06:00:00")
+
+
+def test_rss_pubdate_is_not_replaced_by_namespaced_updated_date():
+    body = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>
+    <title>RSS dates</title><item><guid>urn:rss:dates</guid>
+    <link>https://news.example/dates</link>
+    <pubDate>Tue, 01 Dec 2026 08:00:00 +0330</pubDate>
+    <dc:date>2026-11-30T10:00:00+00:00</dc:date></item>
+    </channel></rss>
+    """
+
+    entry = parse_feed(body, base_url=BASE)[0]
+
+    assert entry.published_at is not None
+    assert entry.published_at.tzinfo is not None
+    assert entry.published_at.isoformat().startswith("2026-12-01T04:30:00")

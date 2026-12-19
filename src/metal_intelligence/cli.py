@@ -120,6 +120,22 @@ def _cmd_db_check() -> int:
             engine.dispose()
 
 
+def _safe_error_class_name(value: str | None) -> str:
+    """فقط نام کلاس خطای تولیدشده توسط Worker را برای خروجی می‌پذیرد.
+
+    SourceOutcome داخلی ممکن است در آزمون یا caller مقدار متن آزاد داشته باشد؛
+    چاپ مستقیم آن می‌تواند متن خام Exception را افشا کند.
+    """
+    if (
+        isinstance(value, str)
+        and value.isidentifier()
+        and value[:1].isupper()
+        and value.endswith("Error")
+    ):
+        return value
+    return "ProcessingError"
+
+
 def _cmd_worker_once(limit: int | None) -> int:
     engine = None
     try:
@@ -147,7 +163,13 @@ def _cmd_worker_once(limit: int | None) -> int:
         )
     for outcome in summary.outcomes:
         if not outcome.ok:
-            print(f"  FAILED {outcome.source_url} ({outcome.error})", file=sys.stderr)
+            # URL منبع ممکن است token/query حساس داشته باشد؛ فقط شناسهٔ منبع و
+            # نام کلاس خطای sanitized در خروجی اپراتوری نوشته می‌شود.
+            print(
+                f"  FAILED source_id={outcome.source_id} "
+                f"error={_safe_error_class_name(outcome.error)}",
+                file=sys.stderr,
+            )
     return 0
 
 

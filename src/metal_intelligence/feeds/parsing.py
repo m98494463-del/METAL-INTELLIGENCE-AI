@@ -14,7 +14,6 @@ from __future__ import annotations
 import calendar
 import hashlib
 import ipaddress
-import warnings
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import urljoin, urlsplit
@@ -59,9 +58,9 @@ def entry_identity_key(*, guid: str | None, link: str | None) -> str | None:
     مقادیر بسیار بلند به hash قطعی تبدیل می‌شوند تا ستون کلید سرریز
     نکند و دو مقدار متفاوت با پیشوند مشترک یکی تلقی نشوند.
     """
-    if guid and guid.strip():
+    if isinstance(guid, str) and guid.strip():
         return _stable_key("guid", guid)
-    if link and link.strip():
+    if isinstance(link, str) and link.strip():
         return _stable_key("link", link)
     return None
 
@@ -91,7 +90,14 @@ def parse_feed(body: bytes, *, base_url: str) -> tuple[ParsedFeedEntry, ...]:
 
     entries: list[ParsedFeedEntry] = []
     for raw_entry in raw_entries[:MAX_ENTRIES_PER_POLL]:
-        parsed_entry = _convert_entry(raw_entry, base_url=base_url)
+        try:
+            parsed_entry = _convert_entry(raw_entry, base_url=base_url)
+        except FeedParseError:
+            raise
+        except Exception as exc:
+            # ورودی غیرقابل اعتماد است؛ خطای تبدیل یک آیتم نباید Worker را
+            # برای سایر منابع متوقف کند.
+            raise FeedParseError("Feed entry could not be processed.") from exc
         if parsed_entry is not None:
             entries.append(parsed_entry)
     return tuple(entries)
@@ -119,14 +125,9 @@ def _convert_entry(raw_entry, *, base_url: str) -> ParsedFeedEntry | None:
     if summary is not None:
         summary = summary[:_SUMMARY_MAX_LENGTH]
 
-    # feedparser برای کلید غایب updated_parsed DeprecationWarning داخلی
-    # می‌دهد (shim نسخهٔ 6.x)؛ fallback برای Atomهای فقط-updated لازم است.
-    published_struct = raw_entry.get("published_parsed")
-    if published_struct is None:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DeprecationWarning)
-            published_struct = raw_entry.get("updated_parsed")
-    published_at = _feed_datetime(published_struct)
+    # published تنها مبنای تاریخ انتشار است. updated زمان آخرین تغییر
+    # محتواست و نباید به‌صورت پنهان به‌عنوان published_at ثبت شود.
+    published_at = _feed_datetime(raw_entry.get("published_parsed"))
     return ParsedFeedEntry(
         guid=guid,
         link=link,
@@ -146,13 +147,12 @@ def _validated_entry_link(raw_link, *, base_url: str) -> str | None:
         return None
     # feedهای واقعی گاهی لینک نسبی می‌دهند؛ مرجع، URL نهایی feed پس از
     # redirect است تا لینک به دامنهٔ منبع برسد نه دامنهٔ میانی.
-    absolute = urljoin(base_url, candidate)
     try:
+        absolute = urljoin(base_url, candidate)
         normalized = normalize_source_url(absolute)
-    except ValueError:
+        host = urlsplit(normalized).hostname
+    except (TypeError, ValueError):
         return None
-
-    host = urlsplit(normalized).hostname
     if host is None:
         return None
     try:
@@ -186,7 +186,7 @@ def _feed_datetime(struct_time) -> datetime | None:
     try:
         epoch = calendar.timegm(struct_time)
         return datetime.fromtimestamp(epoch, tz=UTC)
-    except (TypeError, ValueError, OverflowError):
+    except (TypeError, ValueError, OverflowError, IndexError):
         return None
 
 
