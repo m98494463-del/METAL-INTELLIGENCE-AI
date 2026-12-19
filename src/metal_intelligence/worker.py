@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Protocol
 
 from sqlalchemy import or_, select
@@ -17,16 +18,35 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from metal_intelligence.extraction import EmptyArticleError, ExtractionError, extract_article
+from metal_intelligence.feeds.parsing import FeedParseError
 from metal_intelligence.fetching import FetchError, FetchResponse, fetch_url
-from metal_intelligence.models import Article, ArticleUrlAlias, Source
+from metal_intelligence.models import (
+    SOURCE_KIND_FEED,
+    Article,
+    ArticleUrlAlias,
+    FeedState,
+    Source,
+)
+from metal_intelligence.services.feeds import poll_feed_source
 
 logger = logging.getLogger(__name__)
 
 
 class FetchFunction(Protocol):
-    """قرارداد ساختاری تابع دریافت مورد استفادهٔ Worker."""
+    """قرارداد ساختاری تابع دریافت مورد استفادهٔ Worker.
 
-    def __call__(self, url: str) -> FetchResponse:
+    منابع صفحه‌ای فقط URL می‌دهند؛ poll feed برای Conditional GET از
+    پارامترهای اختیاری هدرهای شرطی استفاده می‌کند.
+    """
+
+    def __call__(
+        self,
+        url: str,
+        *,
+        if_none_match: str | None = None,
+        if_modified_since: str | None = None,
+        allow_not_modified: bool = False,
+    ) -> FetchResponse:
         """URL را دریافت و پاسخ کامل و محدودشدهٔ HTTP را برمی‌گرداند."""
         ...
 
@@ -39,6 +59,8 @@ class SourceOutcome:
     source_url: str
     ok: bool
     article_id: uuid.UUID | None = None
+    # فقط برای منابع feed: تعداد entryهای تازه در این poll.
+    new_entries: int = 0
     error: str | None = None  # فقط نام کلاس خطا؛ جزئیات ممکن است داده غیرعمومی داشته باشند
 
 
@@ -50,6 +72,8 @@ class WorkerRunSummary:
     extracted: int
     failed: int
     skipped: int
+    feeds_polled: int = 0
+    feed_entries_new: int = 0
     outcomes: tuple[SourceOutcome, ...] = field(default_factory=tuple)
 
 
@@ -136,6 +160,8 @@ def run_once(
     extracted_count = 0
     failed_count = 0
     skipped_count = 0
+    feeds_polled_count = 0
+    feed_entries_new_count = 0
 
     with session_factory() as session:
         query = (
@@ -146,14 +172,38 @@ def run_once(
                 raise ValueError("limit must be a non-negative integer.")
             query = query.limit(limit)
 
-        # منابع بلافاصله به مقادیر ساده (شناسه، URL) تبدیل می‌شوند: rollback
-        # همهٔ اشیای ORM بارگذاری‌شده در session را منقضی می‌کند و دسترسی بعدی
-        # به ویژگی‌های آن‌ها refresh از دیتابیس می‌زند؛ اگر اتصال قطع باشد
-        # همان‌جا اجرا متوقف می‌شود.
-        source_rows = [(source.id, source.url) for source in session.scalars(query).all()]
+        # منابع بلافاصله به مقادیر ساده (شناسه، URL، نوع) تبدیل می‌شوند:
+        # rollback همهٔ اشیای ORM بارگذاری‌شده در session را منقضی می‌کند
+        # و دسترسی بعدی به ویژگی‌های آن‌ها refresh از دیتابیس می‌زند؛
+        # اگر اتصال قطع باشد همان‌جا اجرا متوقف می‌شود.
+        source_rows = [
+            (source.id, source.url, source.kind) for source in session.scalars(query).all()
+        ]
 
-        for source_id, source_url in source_rows:
+        for source_id, source_url, source_kind in source_rows:
             try:
+                if source_kind == SOURCE_KIND_FEED:
+                    # پایش feed فقط entry ثبت می‌کند و لینک‌های جدید را به‌صورت
+                    # منبع صفحه‌ای materialize می‌کند؛ پردازش آن منبع‌ها در دور
+                    # بعدی و از مسیر استاندارد انجام می‌شود.
+                    result = poll_feed_source(
+                        session,
+                        source_id=source_id,
+                        source_url=source_url,
+                        fetch=fetch,
+                    )
+                    feeds_polled_count += 1
+                    feed_entries_new_count += result.new_entries
+                    outcomes.append(
+                        SourceOutcome(
+                            source_id=source_id,
+                            source_url=source_url,
+                            ok=True,
+                            new_entries=result.new_entries,
+                        )
+                    )
+                    continue
+
                 # مقاله ممکن است مستقیماً (url یا requested_url) یا از طریق
                 # aliasهای URL درخواستی دیگر منابع به همان URL نهایی پیدا شود؛
                 # در هر سه حالت دریافت مجدد HTTP لازم نیست. این جست‌وجو و همهٔ
@@ -291,7 +341,7 @@ def run_once(
                         article_id=article.id,
                     )
                 )
-            except (FetchError, ExtractionError, OSError, SQLAlchemyError) as exc:
+            except (FetchError, ExtractionError, FeedParseError, OSError, SQLAlchemyError) as exc:
                 session.rollback()
                 failed_count += 1
                 error_name = type(exc).__name__
@@ -299,6 +349,8 @@ def run_once(
                 logger.warning(
                     "Source processing failed: source_id=%s error=%s", source_id, error_name
                 )
+                if source_kind == SOURCE_KIND_FEED:
+                    _record_feed_failure(session, source_id=source_id, error_name=error_name)
                 outcomes.append(
                     SourceOutcome(
                         source_id=source_id,
@@ -313,5 +365,34 @@ def run_once(
         extracted=extracted_count,
         failed=failed_count,
         skipped=skipped_count,
+        feeds_polled=feeds_polled_count,
+        feed_entries_new=feed_entries_new_count,
         outcomes=tuple(outcomes),
     )
+
+
+def _record_feed_failure(session: Session, *, source_id: uuid.UUID, error_name: str) -> None:
+    """شکست poll feed را در feed_state ثبت می‌کند.
+
+    پس از rollback و در مسیر خطا فراخوانی می‌شود؛ اگر اتصال دیتابیس
+    هم قطع باشد، این تلاش نتیجهٔ جدیدی ندارد و نباید اجرا را بشکند —
+    خطای اصلی در خلاصه و لاگ ثبت شده است.
+    """
+    try:
+        now = datetime.now(UTC)
+        state = session.get(FeedState, source_id)
+        if state is None:
+            state = FeedState(
+                source_id=source_id,
+                last_fetched_at=now,
+                last_status=f"failed:{error_name}"[:100],
+                last_error=error_name[:100],
+            )
+            session.add(state)
+        else:
+            state.last_fetched_at = now
+            state.last_status = f"failed:{error_name}"[:100]
+            state.last_error = error_name[:100]
+        session.commit()
+    except SQLAlchemyError:
+        session.rollback()

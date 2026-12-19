@@ -63,12 +63,33 @@ cp .env.example .env
 | ثبت تصمیم بازبینی | uv run --locked python -m metal_intelligence review --article-id <uuid> --issuer <issuer> --subject <subject> --decision approve --legal-basis licensed |
 | رد مقاله (note اجباری) | uv run --locked python -m metal_intelligence review --article-id <uuid> --issuer <issuer> --subject <subject> --decision reject --note <دلیل> |
 | ایجاد WordPress Draft | uv run --locked python -m metal_intelligence publish-draft --article-id <uuid> |
+| ثبت منبع صفحه | uv run --locked python -m metal_intelligence source-add --name <name> --url <url> |
+| ثبت منبع feed | uv run --locked python -m metal_intelligence source-add --name <name> --url <url> --kind feed |
 
 ## استخراج محتوا و Worker
 
 ماژول `extraction` با `html.parser` استاندارد و بدون وابستگی خارجی، عنوان، پاراگراف‌ها و تاریخ انتشار را از HTML دریافت‌شده استخراج می‌کند. محتوای اجرایی `script` و `style` وارد خروجی نمی‌شود و ورودی فقط به‌عنوان داده پردازش می‌شود. `dateModified` به‌عنوان تاریخ انتشار پذیرفته نمی‌شود.
 
 Worker منابع فعال را دریافت و مقاله را در جدول `articles` ذخیره می‌کند. URLهای درخواستی جایگزین در جدول `article_url_aliases` ثبت می‌شوند تا اجرای مجدد حتی در حالت چند منبع با یک URL نهایی مشترک، بدون درخواست HTTP اضافی انجام شود. خطاهای گذرا ذخیره نمی‌شوند تا در اجرای بعدی دوباره تلاش شوند.
+
+## منابع RSS/Atom
+
+هر منبع `kind` مشخصی دارد: `page` (پیش‌فرض، صفحهٔ منفرد مقاله) یا `feed` (RSS 2.0 یا Atom 1.0). هر feed یک Source است؛ یک سایت با چند feed، چند Source ثبت می‌کند. فعال/غیرفعال کردن feed با همان ستون `enabled` منابع انجام می‌شود.
+
+پردازش یک دور feed این‌گونه است:
+
+1. دریافت با Conditional GET: مقدار `ETag`/`Last-Modified` آخرین پاسخ موفق در جدول `feed_states` نگه داشته می‌شود و در درخواست بعدی به‌صورت `If-None-Match`/`If-Modified-Since` فرستاده می‌شود؛ پاسخ 304 یعنی بدون کار اضافه.
+2. پارس با `feedparser`: feedهای واقعی و ناقص تحمل می‌شوند؛ `DOCTYPE` و entityهای خارجی هرگز گسترش نمی‌یابند (بدون XXE و بدون درخواست شبکه از لایهٔ پارس) و سقف ۲۰۰ آیتم در هر poll داریم.
+3. هر آیتم با کلید پایدار (`guid`/`id` و در نبود آن لینک نرمال‌شده) در جدول `feed_entries` ثبت می‌شود؛ قید یکتایی `(feed_source_id, entry_key)` تضمین می‌کند pollهای مکرر رکورد یا مقالهٔ تکراری نسازند.
+4. لینک معتبرِ آیتم تازه به‌صورت Source صفحه‌ای materialize می‌شود و در دور بعدی Worker از همان مسیر استاندارد دریافت امن/استخراج/بازبینی انسانی عبور می‌کند. محتوای feed هرگز مستقیم مقاله نمی‌شود؛ feed صرفاً «کشف لینک» است و هیچ تأیید حقوقی یا انتشار خودکاری ایجاد نمی‌کند.
+
+رفتارهای تعریف‌شده:
+
+- **آیتم بدون GUID و بدون لینک معتبر** ثبت نمی‌شود (شناسهٔ پایدار ندارد).
+- **تغییر محتوای آیتم** فقط متادیتای entry را به‌روز می‌کند؛ مقاله و وضعیت بازبینی آن دست نمی‌خورد.
+- **انتشار مجدد با GUID قدیم و لینک جدید** منبع تکراری نمی‌سازد.
+- **لینک‌های مخرب** (اعتبارنامه در URL، scheme غیر HTTP، IP خصوصی/loopback/link-local از جمله metadata) لینک‌شان حذف می‌شود و هرگز materialize نمی‌شوند؛ نام‌های DNS در زمان دریافت با پینینگ IP توسط fetcher امن بررسی می‌شوند.
+- آخرین وضعیت هر feed در `feed_states.last_status` است: `fetched`، `not_modified` یا `failed:<نام خطا>`.
 
 ## مرحلهٔ ۴: بازبینی انسانی و WordPress Draft
 
