@@ -111,3 +111,23 @@ def test_extract_rejects_non_success_response():
     )
     with pytest.raises(HTMLExtractionError, match="successful"):
         extract_html(response)
+
+
+
+def test_extract_normalizes_whitespace_in_title(monkeypatch):
+    from types import SimpleNamespace
+
+    import trafilatura
+
+    monkeypatch.setattr(
+        trafilatura,
+        "extract_with_metadata",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            text="A" * 150,
+            title="Mining\n   investment\t  outlook",
+            date=None,
+        ),
+    )
+    extracted = extract_html(_response("english_article.html"))
+
+    assert extracted.title == "Mining investment outlook"
