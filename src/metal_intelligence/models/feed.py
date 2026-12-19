@@ -17,6 +17,7 @@ from sqlalchemy import (
     Index,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
     func,
 )
@@ -73,6 +74,12 @@ class FeedEntry(Base):
     __tablename__ = "feed_entries"
     __table_args__ = (
         Index("ix_feed_entries_feed_source_id", "feed_source_id"),
+        # لنگر idempotency پایش feed: باید با تعریف migration هماهنگ بماند.
+        UniqueConstraint(
+            "feed_source_id",
+            "entry_key",
+            name="uq_feed_entries_source_entry_key",
+        ),
         CheckConstraint(
             "entry_key LIKE 'guid:%' OR entry_key LIKE 'link:%'",
             name="feed_entry_key_prefix",
