@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Critical Minerals Atom</title>
+  <id>https://atom.example/feed</id>
+  <updated>2025-03-20T12:00:00Z</updated>
+  <entry>
+    <title>Rare earth processing project</title>
+    <id>urn:atom:rare-earth-1</id>
+    <link rel="alternate" type="text/html" href="/articles/rare-earth-1"/>
+    <published>2025-03-18T10:15:00+03:30</published>
+    <updated>2025-03-19T10:15:00+03:30</updated>
+    <summary>Atom summary is not the full article text.</summary>
+  </entry>
+  <entry>
+    <title>New graphite investment</title>
+    <id>urn:atom:graphite-2</id>
+    <link rel="alternate" type="text/html" href="https://atom.example/articles/graphite-2"/>
+    <updated>2025-03-20T12:00:00Z</updated>
+    <summary>This item has no published element.</summary>
+  </entry>
+</feed>
