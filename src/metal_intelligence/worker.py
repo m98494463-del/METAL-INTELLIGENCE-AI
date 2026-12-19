@@ -52,6 +52,18 @@ class WorkerRunSummary:
     outcomes: tuple[SourceOutcome, ...] = field(default_factory=tuple)
 
 
+def _is_article_url_unique_violation(error: IntegrityError) -> bool:
+    """فقط نقض قید یکتای URL نهایی مقاله را به‌عنوان رقابت Worker می‌شناسد."""
+    diagnostic = getattr(error.orig, "diag", None)
+    constraint_name = getattr(diagnostic, "constraint_name", None)
+    if constraint_name is not None:
+        return constraint_name == "uq_articles_url"
+
+    # SQLite در تست‌های واحد نام قید را ارائه نمی‌کند؛ پیام ستون را بررسی می‌کنیم.
+    message = str(error.orig).lower()
+    return "unique constraint failed: articles.url" in message
+
+
 def _recover_duplicate_after_insert_race(
     session: Session,
     *,
@@ -222,6 +234,11 @@ def run_once(
                     )
                     session.commit()
                 except IntegrityError as exc:
+                    # فقط نقض مشخص قید یکتای URL مقاله یک رقابت قابل‌بازیابی است؛
+                    # خطاهای FK، CHECK، alias و سایر قیود باید شکست واقعی بمانند.
+                    if not _is_article_url_unique_violation(exc):
+                        raise
+
                     # دو Worker ممکن است پس از بررسی یکسان، هم‌زمان همین URL نهایی
                     # را Insert کنند. قید یکتای articles.url برنده را تعیین می‌کند؛
                     # بازنده باید مقالهٔ commit‌شده را بازیابی کند، نه اینکه منبع را
