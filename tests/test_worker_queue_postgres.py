@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -13,7 +13,12 @@ from sqlalchemy.orm import sessionmaker
 
 from metal_intelligence.db.base import Base
 from metal_intelligence.models import IngestionJob, Source
-from metal_intelligence.worker_queue import _claim_next_job, enqueue_enabled_sources
+from metal_intelligence.worker_queue import (
+    _LeaseHeartbeat,
+    _claim_next_job,
+    enqueue_enabled_sources,
+    reap_expired_jobs,
+)
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
@@ -144,3 +149,117 @@ def test_migration_uses_restrict_for_source_and_publication_audit_foreign_keys()
         assert job_source_fk["options"].get("ondelete", "").upper() == "RESTRICT"
     finally:
         engine.dispose()
+
+def test_expired_worker_lease_can_be_reclaimed_then_reaped_after_last_attempt():
+    engine, factory = _factory()
+    now = datetime.now(UTC)
+    source_id = None
+    try:
+        with factory() as session:
+            source = Source(name="Crash recovery source", url=f"https://example.com/{uuid4()}")
+            session.add(source)
+            session.flush()
+            source_id = source.id
+            session.add(
+                IngestionJob(
+                    source_id=source.id,
+                    scheduled_for=now - timedelta(minutes=15),
+                    status="running",
+                    attempts=1,
+                    max_attempts=2,
+                    available_at=now - timedelta(minutes=15),
+                    lease_expires_at=now - timedelta(seconds=1),
+                )
+            )
+            session.commit()
+
+        # شبیه‌سازی worker crash پس از claim اول: lease منقضی است اما attempt باقی مانده.
+        assert reap_expired_jobs(factory, now=now) == 0
+        reclaimed = _claim_next_job(factory, now, lease_seconds=60)
+        assert reclaimed is not None
+        job_id, claimed_source_id, attempt, max_attempts = reclaimed
+        assert claimed_source_id == source_id
+        assert attempt == 2
+        assert max_attempts == 2
+
+        # شبیه‌سازی crash در آخرین attempt؛ reaper باید Job را نهایی کند.
+        with factory() as session:
+            job = session.get(IngestionJob, job_id)
+            assert job is not None
+            job.lease_expires_at = now - timedelta(seconds=1)
+            session.commit()
+
+        assert reap_expired_jobs(factory, now=now) == 1
+        with factory() as session:
+            job = session.get(IngestionJob, job_id)
+            assert job is not None
+            assert job.status == "failed"
+            assert job.lease_expires_at is None
+            assert job.finished_at == now
+            assert job.last_error_type == "WorkerLeaseExpired"
+        assert _claim_next_job(factory, now, lease_seconds=60) is None
+    finally:
+        if source_id is not None:
+            with factory() as session:
+                session.execute(delete(IngestionJob).where(IngestionJob.source_id == source_id))
+                session.execute(delete(Source).where(Source.id == source_id))
+                session.commit()
+        engine.dispose()
+
+
+def test_postgres_heartbeat_renews_only_the_current_fenced_attempt():
+    engine, factory = _factory()
+    now = datetime.now(UTC)
+    source_id = None
+    try:
+        with factory() as session:
+            source = Source(name="Heartbeat source", url=f"https://example.com/{uuid4()}")
+            session.add(source)
+            session.flush()
+            source_id = source.id
+            job = IngestionJob(
+                source_id=source.id,
+                scheduled_for=now,
+                status="running",
+                attempts=1,
+                max_attempts=3,
+                available_at=now,
+                lease_expires_at=now + timedelta(seconds=5),
+            )
+            session.add(job)
+            session.commit()
+            job_id = job.id
+
+        heartbeat = _LeaseHeartbeat(
+            factory,
+            job_id,
+            attempt=1,
+            started_at=now,
+            lease_seconds=60,
+        )
+        assert heartbeat.renew_once() is True
+        with factory() as session:
+            job = session.get(IngestionJob, job_id)
+            assert job is not None
+            assert job.lease_expires_at is not None
+            assert job.lease_expires_at >= now + timedelta(seconds=59)
+
+            # Reclaim/fencing نسل را تغییر می‌دهد؛ heartbeat قدیمی دیگر تمدید نمی‌کند.
+            job.attempts = 2
+            job.lease_expires_at = now + timedelta(minutes=5)
+            session.commit()
+
+        assert heartbeat.renew_once() is False
+        with factory() as session:
+            job = session.get(IngestionJob, job_id)
+            assert job is not None
+            assert job.attempts == 2
+            assert job.lease_expires_at == now + timedelta(minutes=5)
+    finally:
+        if source_id is not None:
+            with factory() as session:
+                session.execute(delete(IngestionJob).where(IngestionJob.source_id == source_id))
+                session.execute(delete(Source).where(Source.id == source_id))
+                session.commit()
+        engine.dispose()
+
