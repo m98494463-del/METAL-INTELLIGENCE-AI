@@ -27,6 +27,7 @@ class FetchFunction(Protocol):
 
     def __call__(self, url: str) -> FetchResponse:
         """URL را دریافت و پاسخ کامل و محدودشدهٔ HTTP را برمی‌گرداند."""
+        ...
 
 
 @dataclass(frozen=True)
