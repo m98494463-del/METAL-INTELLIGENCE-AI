@@ -47,6 +47,11 @@ class Article(Base):
         Index("ix_articles_status", "status"),
         Index("ix_articles_requested_url", "requested_url"),
         Index("ix_articles_review_status", "review_status"),
+        Index("ix_articles_content_hash", "content_hash"),
+        CheckConstraint(
+            "content_hash IS NULL OR length(content_hash) = 64",
+            name="article_content_hash_length",
+        ),
         CheckConstraint(
             "status IN ('new', 'extracted', 'published')",
             name="article_status",
@@ -67,13 +72,14 @@ class Article(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     source_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("sources.id", ondelete="CASCADE"), nullable=False
+        Uuid(as_uuid=True), ForeignKey("sources.id", ondelete="RESTRICT"), nullable=False
     )
     requested_url: Mapped[str] = mapped_column(String(2048), nullable=False)
     url: Mapped[str] = mapped_column(String(2048), nullable=False, unique=True)
     title: Mapped[str | None] = mapped_column(String(500), nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     extracted_text: Mapped[str] = mapped_column(Text, nullable=False)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(
         String(20), nullable=False, default="new", server_default=text("'new'")
     )

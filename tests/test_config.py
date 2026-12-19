@@ -119,3 +119,49 @@ def test_wordpress_insecure_loopback_forbidden_in_production():
             wordpress_username="api-user",
             wordpress_application_password=SecretStr("abcd efgh"),
         )
+
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("worker_poll_interval_minutes", 0),
+        ("worker_poll_interval_minutes", 1441),
+        ("worker_max_attempts", 0),
+        ("worker_max_attempts", 21),
+        ("worker_job_lease_seconds", 0),
+        ("worker_job_timeout_seconds", 0),
+        ("worker_retry_base_seconds", 0),
+        ("worker_retry_max_seconds", 86401),
+    ],
+)
+def test_worker_settings_reject_out_of_range_values(field, value):
+    values = {
+        "database_url": SecretStr("postgresql+psycopg://user:pass@localhost/db"),
+        field: value,
+    }
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **values)
+
+
+def test_worker_retry_max_must_not_be_less_than_retry_base():
+    with pytest.raises(ValidationError, match="worker_retry_max_seconds"):
+        Settings(
+            _env_file=None,
+            database_url=SecretStr("postgresql+psycopg://user:pass@localhost/db"),
+            worker_retry_base_seconds=60,
+            worker_retry_max_seconds=30,
+        )
+
+
+def test_worker_settings_have_bounded_operational_defaults():
+    settings = Settings(
+        _env_file=None,
+        database_url=SecretStr("postgresql+psycopg://user:pass@localhost/db"),
+    )
+    assert settings.worker_poll_interval_minutes == 15
+    assert settings.worker_max_attempts == 3
+    assert settings.worker_job_lease_seconds == 1800
+    assert settings.worker_job_timeout_seconds == 300
+    assert settings.worker_retry_base_seconds == 30
+    assert settings.worker_retry_max_seconds == 3600

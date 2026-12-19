@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Metal Intelligence Feed</title>
+    <link>https://news.example/</link>
+    <description>Industrial metals headlines</description>
+    <item>
+      <title><![CDATA[<b>Copper expansion</b> announced]]></title>
+      <link>stories/copper-expansion</link>
+      <guid>urn:metal-news:copper-expansion</guid>
+      <pubDate>Tue, 18 Mar 2025 10:15:00 +0330</pubDate>
+      <description><![CDATA[Brief summary only; not the complete article.]]></description>
+    </item>
+    <item>
+      <title>Aluminium market outlook</title>
+      <link>https://news.example/stories/aluminium-outlook</link>
+      <guid>urn:metal-news:aluminium-outlook</guid>
+      <description>Summary without a publication date.</description>
+    </item>
+    <item>
+      <title>Unsafe protocol</title>
+      <link>javascript:alert(1)</link>
+      <pubDate>Tue, 18 Mar 2025 10:15:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Duplicate link</title>
+      <link>https://news.example/stories/aluminium-outlook#comments</link>
+    </item>
+  </channel>
+</rss>

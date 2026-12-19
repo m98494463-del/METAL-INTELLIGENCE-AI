@@ -5,17 +5,22 @@
 (نظیر iframe و object) در خروجی نمی‌آید و تنها متن پاراگراف‌ها، عنوان
 و تاریخ انتشار بازگردانده می‌شود.
 
-وابستگی خارجی ندارد و با ``html.parser`` استاندارد کار می‌کند.
+استخراج metadata و تاریخ با ``html.parser`` استاندارد انجام می‌شود؛ استخراج متن اصلی
+با Trafilatura از بایت‌های پاسخ دریافت‌شده انجام می‌گیرد و هیچ درخواست شبکه‌ای نمی‌سازد.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from html import unescape
 from html.parser import HTMLParser
+
+from metal_intelligence.fetching import FetchResponse
+from metal_intelligence.urls import normalize_source_url
 
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _WHITESPACE_RUN = re.compile(r"[ \t\r\f\v]+")
@@ -352,4 +357,109 @@ def extract_article(
         published_at=published_at,
         paragraphs=paragraphs,
         text="\n\n".join(paragraphs),
+    )
+
+
+@dataclass(frozen=True)
+class ExtractedHTML:
+    """متن اصلی استخراج‌شده از یک FetchResponse، همراه هش محتوای پایدار."""
+
+    title: str | None
+    text: str
+    published_at: datetime | None
+    content_hash: str
+
+
+class HTMLExtractionError(ExtractionError):
+    """پاسخ HTML قابل استخراج یا دارای متن مقالهٔ کافی نیست."""
+
+
+def extract_html(
+    response: FetchResponse,
+    *,
+    max_bytes: int = 2_000_000,
+    min_content_chars: int = 100,
+) -> ExtractedHTML:
+    """متن مقاله را فقط از پاسخ امن دریافت‌شده استخراج می‌کند؛ شبکه‌ای ایجاد نمی‌شود."""
+    if not isinstance(response, FetchResponse):
+        raise TypeError("response must be a FetchResponse returned by fetch_url")
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+        raise ValueError("max_bytes must be a positive integer")
+    if (
+        isinstance(min_content_chars, bool)
+        or not isinstance(min_content_chars, int)
+        or min_content_chars < 1
+    ):
+        raise ValueError("min_content_chars must be a positive integer")
+    if not isinstance(response.body, bytes):
+        raise TypeError("FetchResponse.body must be bytes")
+    if not 200 <= response.status_code < 300:
+        raise HTMLExtractionError("Only successful HTTP responses can be extracted")
+    if not response.body:
+        raise HTMLExtractionError("HTML response is empty")
+    if len(response.body) > max_bytes:
+        raise HTMLExtractionError("HTML response exceeds the configured size limit")
+
+    content_type = _header_value(response.headers, "content-type")
+    media_type = _media_type_of(content_type)
+    if media_type and media_type not in _HTML_MEDIA_TYPES:
+        raise HTMLExtractionError("HTTP response is not HTML")
+    try:
+        page_url = normalize_source_url(response.final_url)
+    except ValueError as exc:
+        raise HTMLExtractionError("Final response URL is not a valid HTTP(S) URL") from exc
+
+    parser = _ArticleHTMLParser()
+    try:
+        document_text = _decode_body(response.body, response.headers)
+        parser.feed(document_text)
+        parser.close()
+        _parser_title, _paragraphs, meta_dates, time_dates = parser.result()
+    except Exception as exc:  # noqa: BLE001 - خطای parser بدون افشای بدنه گزارش می‌شود.
+        raise HTMLExtractionError("HTML metadata could not be parsed") from exc
+
+    published_at = _parse_published_at(meta_dates) or _parse_published_at(time_dates)
+
+    # دریافت شبکه فقط در fetch_url انجام شده است؛ trafilatura فقط bytes می‌گیرد.
+    try:
+        from trafilatura import extract_with_metadata
+
+        document = extract_with_metadata(
+            response.body,
+            url=page_url,
+            include_comments=False,
+            include_tables=True,
+            include_images=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - دادهٔ وب نباید وارد log یا error response شود.
+        raise HTMLExtractionError("HTML extraction engine failed") from exc
+
+    if document is None:
+        raise HTMLExtractionError("No article content was found in the HTML response")
+
+    extracted_text = str(getattr(document, "text", None) or "")
+    normalized_text = extracted_text.replace("\r\n", "\n").replace("\r", "\n")
+    paragraphs = [
+        re.sub(r"\s+", " ", paragraph).strip()
+        for paragraph in re.split(r"\n\s*\n", normalized_text)
+        if paragraph.strip()
+    ]
+    extracted_text = "\n\n".join(paragraphs)
+    if len(extracted_text) < min_content_chars:
+        raise HTMLExtractionError("Extracted article text is shorter than the minimum length")
+
+    raw_title = getattr(document, "title", None)
+    title = re.sub(r"\s+", " ", raw_title).strip() if isinstance(raw_title, str) else None
+    title = title[:500] if title else None
+    if published_at is None:
+        metadata_date = getattr(document, "date", None)
+        if isinstance(metadata_date, str):
+            published_at = _parse_published_at([metadata_date])
+
+    digest = hashlib.sha256(extracted_text.encode("utf-8")).hexdigest()
+    return ExtractedHTML(
+        title=title,
+        text=extracted_text,
+        published_at=published_at,
+        content_hash=digest,
     )
