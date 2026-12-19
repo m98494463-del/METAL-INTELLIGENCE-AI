@@ -16,7 +16,7 @@ from metal_intelligence.urls import normalize_source_url
 DEFAULT_MAX_FEED_BYTES = 2_000_000
 DEFAULT_MAX_FEED_ENTRIES = 100
 _MAX_TITLE_CHARS = 1000
-_DTD_OR_ENTITY_RE = re.compile(rb"<!\\s*(?:DOCTYPE|ENTITY)\\b", re.IGNORECASE)
+_DTD_OR_ENTITY_RE = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
 
 class FeedParseError(ValueError):
@@ -58,7 +58,7 @@ def _plain_title(value: object) -> str | None:
     parser = _PlainTextParser()
     parser.feed(value)
     parser.close()
-    title = re.sub(r"\\s+", " ", " ".join(parser.parts)).strip()
+    title = re.sub(r"\s+", " ", " ".join(parser.parts)).strip()
     return title[:_MAX_TITLE_CHARS] or None
 
 
@@ -119,7 +119,7 @@ def parse_feed(
         raise FeedParseError("Feed response is empty")
     if len(body) > max_bytes:
         raise FeedParseError("Feed response exceeds the configured byte limit")
-    if _DTD_OR_ENTITY_RE.search(body.replace(b"\\x00", b"")):
+    if _DTD_OR_ENTITY_RE.search(body.replace(b"\x00", b"")):
         raise FeedParseError("DOCTYPE and ENTITY declarations are not accepted in feeds")
 
     try:
