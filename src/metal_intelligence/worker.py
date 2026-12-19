@@ -22,6 +22,7 @@ from metal_intelligence.models import Article, ArticleUrlAlias, Source
 
 logger = logging.getLogger(__name__)
 
+
 class FetchFunction(Protocol):
     """قرارداد ساختاری تابع دریافت مورد استفادهٔ Worker."""
 
