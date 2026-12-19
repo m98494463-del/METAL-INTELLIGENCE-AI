@@ -1,5 +1,6 @@
 """آزمون یکپارچگی Worker با منابع feed: دو دور، خطاها و سازگاری منبع صفحه."""
 
+import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -10,12 +11,14 @@ from sqlalchemy.orm import sessionmaker
 
 from metal_intelligence.db.base import Base
 from metal_intelligence.fetching.http import (
+    FetchError,
     FetchTimeoutError,
     HTTPStatusError,
     ResponseTooLargeError,
     UnsafeTargetError,
 )
 from metal_intelligence.models import Article, FeedEntry, FeedState, Reviewer, Source
+from metal_intelligence.services.feeds import FeedPollError
 from metal_intelligence.worker import run_once
 
 FEED_URL = "https://news.example/feed.xml"
@@ -177,6 +180,7 @@ def test_feed_poll_is_idempotent_across_runs(session_factory):
         (FetchTimeoutError("deadline"), "failed:FetchTimeoutError"),
         (ResponseTooLargeError("too big"), "failed:ResponseTooLargeError"),
         (UnsafeTargetError("private destination"), "failed:UnsafeTargetError"),
+        (FeedPollError("bad feed response"), "failed:FeedPollError"),
     ],
 )
 def test_feed_fetch_failures_are_isolated_and_recorded(session_factory, error, expected_status):
@@ -350,3 +354,21 @@ def test_worker_run_summary_defaults_are_backward_compatible():
     assert outcome.article_id is None
     assert summary.feeds_polled == 0
     assert summary.feed_entries_new == 0
+
+
+def test_worker_logs_only_source_id_and_error_class(session_factory, caplog):
+    sensitive_url = "https://news.example/feed.xml?api_key=do-not-log&signature=private"
+    feed_id = _add_feed_source(session_factory, sensitive_url)
+
+    def failing_fetch(url, **kwargs):
+        raise FetchError("do-not-log-exception")
+
+    with caplog.at_level(logging.WARNING):
+        summary = run_once(session_factory, fetch=failing_fetch)
+
+    assert summary.failed == 1
+    assert str(feed_id) in caplog.text
+    assert "FetchError" in caplog.text
+    assert "do-not-log" not in caplog.text
+    assert "api_key" not in caplog.text
+    assert "signature=private" not in caplog.text

@@ -27,7 +27,7 @@ from metal_intelligence.models import (
     FeedState,
     Source,
 )
-from metal_intelligence.services.feeds import poll_feed_source
+from metal_intelligence.services.feeds import FeedPollError, poll_feed_source
 
 logger = logging.getLogger(__name__)
 
@@ -341,7 +341,14 @@ def run_once(
                         article_id=article.id,
                     )
                 )
-            except (FetchError, ExtractionError, FeedParseError, OSError, SQLAlchemyError) as exc:
+            except (
+                FetchError,
+                ExtractionError,
+                FeedParseError,
+                FeedPollError,
+                OSError,
+                SQLAlchemyError,
+            ) as exc:
                 session.rollback()
                 failed_count += 1
                 error_name = type(exc).__name__

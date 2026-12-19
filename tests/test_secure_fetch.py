@@ -648,3 +648,76 @@ def test_fetch_url_rejects_invalid_conditional_header_before_connecting(monkeypa
 
     # هیچ اتصالی ساخته نشده است.
     assert created == []
+
+
+def _use_ordered_connections(monkeypatch, connections):
+    monkeypatch.setattr(
+        fetch_module,
+        "_resolve_public_addresses",
+        lambda host, port, timeout=5.0: [public_ip()],
+    )
+    monkeypatch.setattr(
+        fetch_module,
+        "_build_pinned_connection",
+        lambda *args: connections.pop(0),
+    )
+
+
+@pytest.mark.parametrize(
+    ("location", "final_url"),
+    [
+        ("https://cdn.example/feed.xml", "https://cdn.example/feed.xml"),
+        ("/final.xml", "https://news.example/final.xml"),
+    ],
+)
+def test_redirect_drops_conditional_headers_for_any_new_destination(
+    monkeypatch, location, final_url
+):
+    first = FakeConnection(FakeResponse(302, {"Location": location}))
+    second = FakeConnection(
+        FakeResponse(200, {"Content-Type": "application/rss+xml"}, b"feed-body")
+    )
+    _use_ordered_connections(monkeypatch, [first, second])
+
+    result = fetch_url(
+        "https://news.example/feed.xml",
+        if_none_match='"origin-v1"',
+        if_modified_since="Tue, 01 Dec 2026 05:00:00 GMT",
+        allow_not_modified=True,
+    )
+
+    assert result.final_url == final_url
+    assert first.request_args[2]["If-None-Match"] == '"origin-v1"'
+    assert first.request_args[2]["If-Modified-Since"] == "Tue, 01 Dec 2026 05:00:00 GMT"
+    assert "If-None-Match" not in second.request_args[2]
+    assert "If-Modified-Since" not in second.request_args[2]
+
+
+def test_redirect_destination_304_is_not_accepted_as_origin_not_modified(monkeypatch):
+    first = FakeConnection(FakeResponse(302, {"Location": "https://cdn.example/feed.xml"}))
+    second = FakeConnection(FakeResponse(304, {}, b""))
+    _use_ordered_connections(monkeypatch, [first, second])
+
+    with pytest.raises(HTTPStatusError) as excinfo:
+        fetch_url(
+            "https://news.example/feed.xml",
+            if_none_match='"origin-v1"',
+            allow_not_modified=True,
+        )
+
+    assert excinfo.value.status_code == 304
+    assert "If-None-Match" not in second.request_args[2]
+
+
+def test_non_ascii_conditional_header_is_rejected_before_connecting(monkeypatch):
+    created = []
+    monkeypatch.setattr(
+        fetch_module,
+        "_build_pinned_connection",
+        lambda *args: created.append(args),
+    )
+
+    with pytest.raises(ValueError):
+        fetch_url("https://news.example/feed.xml", if_none_match='"etag-😀"')
+
+    assert created == []

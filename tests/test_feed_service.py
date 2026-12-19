@@ -1,11 +1,14 @@
 """آزمون سرویس poll feed: idempotency، Conditional GET و materialize امن."""
 
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
+import metal_intelligence.services.feeds as feed_service
 from metal_intelligence.db.base import Base
 from metal_intelligence.feeds.parsing import FeedParseError
 from metal_intelligence.models import Article, FeedEntry, FeedState, Source
@@ -87,6 +90,11 @@ class FakeFeedFetcher:
 @pytest.fixture
 def session_factory():
     engine = create_engine("sqlite+pysqlite:///:memory:")
+
+    @event.listens_for(engine, "connect")
+    def enable_foreign_keys(dbapi_connection, _connection_record):
+        dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
     Base.metadata.create_all(engine)
     try:
         yield sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
@@ -301,7 +309,7 @@ def test_custom_fetch_non_2xx_status_raises_feed_poll_error(session_factory, fee
 
 def test_materialized_source_is_processed_by_standard_pipeline(session_factory, feed_source):
     """entry فقط منبع می‌سازد؛ مقاله از مسیر استاندارد fetch/extract می‌آید."""
-    fetcher = _fetcher_with_body(RSS_ETAGGED)
+    fetcher = _fetcher_with_body(RSS_ETAGGED, headers={"etag": '"v1"'})
     with session_factory() as session:
         poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=fetcher)
         entry = session.scalar(select(FeedEntry))
@@ -382,3 +390,361 @@ def test_long_guids_with_shared_prefix_stay_distinct(session_factory, feed_sourc
         # مقدار کوتاه‌شدهٔ ستون برای هر دو یکسان است؛ پس تمایز فقط از
         # هش GUID کامل می‌آید.
         assert len({entry.guid for entry in stored}) == 1
+
+
+def test_mid_poll_failure_rolls_back_entries_and_preserves_validators(
+    session_factory, feed_source, monkeypatch
+):
+    old_etag = '"old-validator"'
+    old_last_modified = "Tue, 01 Dec 2026 05:00:00 GMT"
+    with session_factory() as session:
+        session.add(
+            FeedState(
+                source_id=feed_source,
+                etag=old_etag,
+                last_modified=old_last_modified,
+            )
+        )
+        session.commit()
+
+    def response():
+        return FakeFeedResponse(
+            requested_url=FEED_URL,
+            final_url=FEED_URL,
+            status_code=200,
+            headers={"etag": '"new-validator"', "last-modified": old_last_modified},
+            body=RSS_SECOND_ITEM,
+        )
+
+    failing_fetch = FakeFeedFetcher()
+    failing_fetch.enqueue(response())
+    original_upsert = feed_service._upsert_feed_entry
+    calls = 0
+
+    def fail_second_entry(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise SQLAlchemyError("injected entry failure")
+        return original_upsert(*args, **kwargs)
+
+    monkeypatch.setattr(feed_service, "_upsert_feed_entry", fail_second_entry)
+    with session_factory() as session:
+        with pytest.raises(SQLAlchemyError):
+            poll_feed_source(
+                session, source_id=feed_source, source_url=FEED_URL, fetch=failing_fetch
+            )
+        assert session.scalars(select(FeedEntry)).all() == []
+        state = session.get(FeedState, feed_source)
+        assert state.etag == old_etag
+        assert state.last_modified == old_last_modified
+        assert state.last_status != "fetched"
+
+    # پس از رفع خطا، درخواست بعدی با Validator قدیمی و بدنهٔ کامل انجام می‌شود.
+    monkeypatch.setattr(feed_service, "_upsert_feed_entry", original_upsert)
+    recovery_fetch = FakeFeedFetcher()
+    recovery_fetch.enqueue(response())
+    with session_factory() as session:
+        result = poll_feed_source(
+            session, source_id=feed_source, source_url=FEED_URL, fetch=recovery_fetch
+        )
+        assert result.new_entries == 2
+        assert recovery_fetch.calls[0]["if_none_match"] == old_etag
+        assert recovery_fetch.calls[0]["if_modified_since"] == old_last_modified
+        assert len(session.scalars(select(FeedEntry)).all()) == 2
+        assert session.get(FeedState, feed_source).etag == '"new-validator"'
+
+
+def test_redirected_response_clears_validators_for_next_full_request(session_factory, feed_source):
+    with session_factory() as session:
+        session.add(FeedState(source_id=feed_source, etag='"origin-old"'))
+        session.commit()
+
+    redirected_fetch = FakeFeedFetcher()
+    redirected_fetch.enqueue(
+        FakeFeedResponse(
+            requested_url=FEED_URL,
+            final_url="https://cdn.example/feed.xml",
+            status_code=200,
+            headers={"etag": '"destination-new"', "last-modified": "Wed, 02 Dec 2026 05:00:00 GMT"},
+            body=RSS_ETAGGED,
+        )
+    )
+    with session_factory() as session:
+        poll_feed_source(
+            session, source_id=feed_source, source_url=FEED_URL, fetch=redirected_fetch
+        )
+        state = session.get(FeedState, feed_source)
+        assert state.etag is None
+        assert state.last_modified is None
+
+    next_fetch = _fetcher_with_body(RSS_ETAGGED)
+    with session_factory() as session:
+        poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=next_fetch)
+        assert next_fetch.calls[0]["if_none_match"] is None
+        assert next_fetch.calls[0]["if_modified_since"] is None
+
+
+def test_redirected_304_is_rejected_without_replacing_old_validator(session_factory, feed_source):
+    with session_factory() as session:
+        session.add(FeedState(source_id=feed_source, etag='"origin-old"'))
+        session.commit()
+
+    fetcher = FakeFeedFetcher()
+    fetcher.enqueue(
+        FakeFeedResponse(
+            requested_url=FEED_URL,
+            final_url="https://cdn.example/feed.xml",
+            status_code=304,
+            body=b"",
+        )
+    )
+    with session_factory() as session:
+        with pytest.raises(FeedPollError):
+            poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=fetcher)
+        assert session.get(FeedState, feed_source).etag == '"origin-old"'
+        assert session.scalars(select(FeedEntry)).all() == []
+
+
+def _rss_item_body(
+    *,
+    guid="urn:item:link-change",
+    link="https://news.example/old-link",
+    title="Original title",
+    summary="Original summary",
+):
+    return f"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>Link changes</title>
+    <item><guid>{guid}</guid><link>{link}</link>
+    <title>{title}</title><description>{summary}</description></item>
+    </channel></rss>
+    """.encode()
+
+
+def test_guid_link_change_updates_entry_and_preserves_old_source(session_factory, feed_source):
+    first = _fetcher_with_body(_rss_item_body())
+    with session_factory() as session:
+        poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=first)
+        entry = session.scalar(select(FeedEntry))
+        entry_id = entry.id
+        old_source_id = entry.materialized_source_id
+
+    new_link = "https://news.example/new-link"
+    second = _fetcher_with_body(_rss_item_body(link=new_link))
+    with session_factory() as session:
+        result = poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=second)
+        assert result.new_entries == 0
+        entry = session.get(FeedEntry, entry_id)
+        assert entry.link == new_link
+        assert entry.materialized_source_id != old_source_id
+        assert session.get(Source, old_source_id) is not None
+        new_source = session.get(Source, entry.materialized_source_id)
+        assert new_source.url == new_link
+        assert new_source.kind == "page"
+        assert len(session.scalars(select(FeedEntry)).all()) == 1
+        assert len([s for s in session.scalars(select(Source)) if s.kind == "page"]) == 2
+        new_source_id = entry.materialized_source_id
+
+    # تکرار همان پاسخ لینک جدید هیچ Source یا Entry تازه‌ای نمی‌سازد.
+    third = _fetcher_with_body(_rss_item_body(link=new_link))
+    with session_factory() as session:
+        result = poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=third)
+        assert result.new_entries == 0
+        assert session.get(FeedEntry, entry_id).materialized_source_id == new_source_id
+        assert len(session.scalars(select(Source)).all()) == 3  # feed + old + new
+
+
+@pytest.mark.parametrize("changed_field", ["title", "summary"])
+def test_guid_title_and_summary_changes_are_detected(session_factory, feed_source, changed_field):
+    first = _fetcher_with_body(_rss_item_body())
+    with session_factory() as session:
+        poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=first)
+        original_source_id = session.scalar(select(FeedEntry)).materialized_source_id
+
+    values = {"title": "Original title", "summary": "Original summary"}
+    values[changed_field] = f"Updated {changed_field}"
+    second = _fetcher_with_body(_rss_item_body(**values))
+    with session_factory() as session:
+        result = poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=second)
+        assert result.new_entries == 0
+        entry = session.scalar(select(FeedEntry))
+        assert getattr(entry, changed_field) == values[changed_field]
+        assert entry.materialized_source_id == original_source_id
+        assert len(session.scalars(select(Source)).all()) == 2
+
+
+def test_guid_link_change_reuses_manual_source_without_modifying_it(session_factory, feed_source):
+    new_link = "https://news.example/new-link"
+    with session_factory() as session:
+        manual = Source(name="Manual source", url=new_link, enabled=False)
+        session.add(manual)
+        session.commit()
+        manual_id = manual.id
+
+    first = _fetcher_with_body(_rss_item_body())
+    with session_factory() as session:
+        poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=first)
+
+    second = _fetcher_with_body(_rss_item_body(link=new_link))
+    with session_factory() as session:
+        poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=second)
+        entry = session.scalar(select(FeedEntry))
+        assert entry.materialized_source_id == manual_id
+        manual = session.get(Source, manual_id)
+        assert manual.name == "Manual source"
+        assert manual.kind == "page"
+        assert manual.enabled is False
+        assert len(session.scalars(select(Source)).all()) == 3
+
+
+def test_guid_invalid_link_change_detaches_without_deleting_old_source(
+    session_factory, feed_source
+):
+    first = _fetcher_with_body(_rss_item_body())
+    with session_factory() as session:
+        poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=first)
+        old_source_id = session.scalar(select(FeedEntry)).materialized_source_id
+
+    second = _fetcher_with_body(_rss_item_body(link="http://127.0.0.1/private"))
+    with session_factory() as session:
+        result = poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=second)
+        assert result.new_entries == 0
+        entry = session.scalar(select(FeedEntry))
+        assert entry.link is None
+        assert entry.materialized_source_id is None
+        assert session.get(Source, old_source_id) is not None
+        assert len(session.scalars(select(Source)).all()) == 2
+
+
+def test_link_change_across_feeds_reuses_one_new_page_source(session_factory, feed_source):
+    other_feed_url = "https://mirror.example/feed.xml"
+    with session_factory() as session:
+        other_feed = Source(name="Other feed", url=other_feed_url, kind="feed")
+        session.add(other_feed)
+        session.commit()
+        other_feed_id = other_feed.id
+
+    new_link = "https://news.example/shared-new-link"
+    first = _fetcher_with_body(_rss_item_body())
+    with session_factory() as session:
+        poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=first)
+
+    other = _fetcher_with_body(_rss_item_body(guid="urn:item:other", link=new_link))
+    with session_factory() as session:
+        poll_feed_source(session, source_id=other_feed_id, source_url=other_feed_url, fetch=other)
+
+    changed = _fetcher_with_body(_rss_item_body(link=new_link))
+    with session_factory() as session:
+        poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=changed)
+        entries = session.scalars(select(FeedEntry)).all()
+        assert len(entries) == 2
+        new_source = session.scalar(select(Source).where(Source.url == new_link))
+        assert new_source is not None
+        # هر دو entry لینک مشترک را به همان Source صفحه‌ای اشاره می‌دهند.
+        assert all(entry.materialized_source_id == new_source.id for entry in entries)
+        assert len([s for s in session.scalars(select(Source)) if s.url == new_link]) == 1
+
+
+def _constraint_error(constraint_name: str) -> IntegrityError:
+    original = SimpleNamespace(diag=SimpleNamespace(constraint_name=constraint_name))
+    return IntegrityError("INSERT", {}, original)
+
+
+@pytest.mark.parametrize(
+    "constraint_name",
+    ["uq_sources_url", "uq_feed_entries_source_entry_key", "pk_feed_states"],
+)
+def test_expected_unique_conflict_retries_whole_poll(
+    session_factory, feed_source, monkeypatch, constraint_name
+):
+    original_upsert = feed_service._upsert_feed_entry
+    calls = 0
+
+    def race_once(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise _constraint_error(constraint_name)
+        return original_upsert(*args, **kwargs)
+
+    monkeypatch.setattr(feed_service, "_upsert_feed_entry", race_once)
+    fetcher = _fetcher_with_body(RSS_ETAGGED)
+    with session_factory() as session:
+        result = poll_feed_source(
+            session, source_id=feed_source, source_url=FEED_URL, fetch=fetcher
+        )
+        assert result.new_entries == 1
+        assert calls == 2
+        assert len(session.scalars(select(FeedEntry)).all()) == 1
+        assert len([s for s in session.scalars(select(Source)) if s.kind == "page"]) == 1
+
+
+def test_unexpected_integrity_error_is_not_hidden_as_a_race(
+    session_factory, feed_source, monkeypatch
+):
+    calls = 0
+
+    def fail_foreign_key(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        raise _constraint_error("fk_feed_entries_feed_source_id_sources")
+
+    monkeypatch.setattr(feed_service, "_upsert_feed_entry", fail_foreign_key)
+    fetcher = _fetcher_with_body(RSS_ETAGGED)
+    with session_factory() as session:
+        with pytest.raises(IntegrityError):
+            poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=fetcher)
+        assert calls == 1
+        assert session.scalars(select(FeedEntry)).all() == []
+        assert session.get(FeedState, feed_source) is None
+
+
+def test_deleted_materialized_source_is_not_recreated_by_identical_poll(
+    session_factory, feed_source
+):
+    fetcher = _fetcher_with_body(_rss_item_body())
+    with session_factory() as session:
+        poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=fetcher)
+        entry = session.scalar(select(FeedEntry))
+        entry_id = entry.id
+        deleted_source_id = entry.materialized_source_id
+
+    with session_factory() as session:
+        source = session.get(Source, deleted_source_id)
+        session.delete(source)
+        session.commit()
+        assert session.get(FeedEntry, entry_id).materialized_source_id is None
+
+    identical = _fetcher_with_body(_rss_item_body())
+    with session_factory() as session:
+        result = poll_feed_source(
+            session, source_id=feed_source, source_url=FEED_URL, fetch=identical
+        )
+        assert result.new_entries == 0
+        assert session.get(Source, deleted_source_id) is None
+        assert session.get(FeedEntry, entry_id).materialized_source_id is None
+        assert session.scalars(select(Source)).all() == [session.get(Source, feed_source)]
+
+
+def test_non_page_source_collision_does_not_cause_repeated_writes(session_factory, feed_source):
+    collision_url = "https://news.example/colliding-feed.xml"
+    with session_factory() as session:
+        session.add(Source(name="Other feed", url=collision_url, kind="feed"))
+        session.commit()
+
+    first = _fetcher_with_body(_rss_item_body(link=collision_url))
+    with session_factory() as session:
+        poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=first)
+        entry = session.scalar(select(FeedEntry))
+        entry_id = entry.id
+        assert entry.materialized_source_id is None
+        first_changed_at = entry.last_changed_at
+
+    second = _fetcher_with_body(_rss_item_body(link=collision_url))
+    with session_factory() as session:
+        result = poll_feed_source(session, source_id=feed_source, source_url=FEED_URL, fetch=second)
+        assert result.new_entries == 0
+        entry = session.get(FeedEntry, entry_id)
+        assert entry.last_changed_at == first_changed_at
+        assert entry.materialized_source_id is None
+        assert len(session.scalars(select(Source)).all()) == 2

@@ -92,8 +92,8 @@ _CONDITIONAL_HEADER_MAX_LENGTH = 1024
 def validate_conditional_header(name: str, value: str | None) -> str | None:
     """مقدار هدر شرطی درخواست را برای بازتاب ایمن اعتبارسنجی می‌کند.
 
-    None یا رشتهٔ خالی مجاز است (بدون شرط). مقدار باید قابل‌چاپ، بدون
-    نویسهٔ کنترلی (شامل CR/LF) و در سقف طول باشد؛ در غیر این صورت
+    None مجاز است (بدون شرط)، اما رشتهٔ خالی نامعتبر است. مقدار باید ASCII\r
+    printable، بدون نویسهٔ کنترلی (شامل CR/LF) و در سقف طول باشد؛ در غیر این صورت
     ValueError می‌دهد تا مقادیر خراب هرگز به‌عنوان هدر HTTP نوشته نشوند.
     """
     if value is None:
@@ -101,8 +101,10 @@ def validate_conditional_header(name: str, value: str | None) -> str | None:
     if not isinstance(value, str) or not value:
         raise ValueError(f"{name} header value must be a non-empty string or None.")
     if len(value) > _CONDITIONAL_HEADER_MAX_LENGTH or any(
-        ord(char) < 0x20 or ord(char) == 0x7F for char in value
+        ord(char) < 0x20 or ord(char) > 0x7E for char in value
     ):
+        # هدر HTTP در این مسیر ASCII printable است؛ نویسهٔ غیرASCII می‌تواند
+        # در encoding http.client خطا یا رفتار ناسازگار بسازد.
         raise ValueError(f"{name} header value is invalid.")
     return value
 
@@ -507,9 +509,10 @@ def fetch_url(
 
     if_none_match و if_modified_since برای Conditional GET (ETag/
     Last-Modified) است و هر دو باید با validate_conditional_header
-    پاک‌سازی شده باشند. با allow_not_modified=True پاسخ 304 به‌جای خطا
-    به‌صورت موفق با بدنهٔ خالی برمی‌گردد؛ پیش‌فرض رفتار پیشین را حفظ
-    می‌کند (304 خطا است).
+    پاک‌سازی شده باشند. این هدها فقط در درخواست اولیه ارسال می‌شوند و در
+    redirect به مقصد دیگر منتقل نمی‌شوند. با allow_not_modified=True فقط
+    پاسخ 304 همان URL اولیه و پس از ارسال Validator به‌صورت موفق با بدنهٔ
+    خالی برمی‌گردد؛ 304 مقصد redirect یا پاسخ بدون شرط خطای HTTP است.
     """
     finite_timeout = False
     if isinstance(timeout, (int, float)) and not isinstance(timeout, bool):
@@ -570,7 +573,9 @@ def fetch_url(
                     deadline,
                     user_agent,
                     max_bytes,
-                    conditional_headers or None,
+                    # Validator فقط متعلق به URL اولیه است؛ در هیچ hop
+                    # redirect به مقصد دیگری ارسال نمی‌شود.
+                    (conditional_headers or None) if redirect_count == 0 else None,
                 )
                 break
             except (OSError, ssl.SSLError, http.client.HTTPException) as exc:
@@ -600,8 +605,15 @@ def fetch_url(
             current_url = next_url
             continue
 
-        if status_code == 304 and allow_not_modified:
-            # پاسخ 304 بدنه ندارد؛ هدرهای شرطی معتبر بوده‌اند و منبع تغییری نکرده.
+        if (
+            status_code == 304
+            and allow_not_modified
+            and redirect_count == 0
+            and bool(conditional_headers)
+        ):
+            # فقط 304 همان URL اولیه و پس از Conditional GET معتبر است. اگر
+            # redirect رخ داده باشد هدرهای شرطی ارسال نشده‌اند و 304 مقصد،
+            # تغییر نکردن feed اصلی را اثبات نمی‌کند.
             return FetchResponse(
                 requested_url=requested_url,
                 final_url=current_url,
