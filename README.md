@@ -4,29 +4,31 @@
 
 ## وضعیت فعلی
 
-- مرحلهٔ ۲: دریافت امن HTTP(S)، محدودسازی منابع و دفاع چندلایه در برابر SSRF.
-- مرحلهٔ ۳: استخراج محتوا، مدل‌های Article و URL Alias و Worker idempotent.
-- مرحلهٔ ۴: در حال پیاده‌سازی — تأیید انسانی و ایجاد کنترل‌شدهٔ WordPress Draft.
+هستهٔ فعلی شامل دریافت امن HTTP(S)، استخراج HTML، مدل‌های Article و Source، ثبت بازبینی انسانی، اتصال محدودشده به WordPress Draft و صف پایدار PostgreSQL برای دریافت RSS/Atom و صفحات HTML است.
+
+این پروژه هنوز محصول عملیاتی کامل نیست: پنل مدیریتی، API مدیریت منابع، Robots.txt، rate limiting per-host، موتور AI، خلاصه‌سازی، مانیتورینگ عملیاتی و فرایند استقرار/بازیابی production در مراحل بعدی قرار دارند.
 
 ## اصول غیرقابل‌مذاکره
 
-- ارسال به WordPress فقط پس از تأیید محتوایی و حقوقی و فقط با وضعیت **Draft** انجام می‌شود.
-- خلاصه‌ها باید به URL، عنوان و تاریخ منبع قابل ردیابی باشند و نباید واقعیتی خارج از منبع اضافه کنند.
+- WordPress فقط پس از تأیید انسانی محتوایی و حقوقی، و فقط با وضعیت **Draft** دریافت‌کنندهٔ محتواست.
+- ایجاد Draft به‌معنای انتشار عمومی نیست؛ وضعیت Article، وضعیت Review و وضعیت عملیات WordPress مستقل‌اند.
+- خلاصه و description داخل RSS/Atom متن مقاله محسوب نمی‌شوند؛ متن از صفحهٔ HTML اصلی استخراج می‌شود.
 - محتوای دریافت‌شده از وب دادهٔ غیرقابل‌اعتماد است و هرگز به‌عنوان دستورالعمل اجرا نمی‌شود.
-- دریافت وب فقط HTTP/HTTPS را می‌پذیرد، مقصدهای محلی و خصوصی را حتی پس از redirect مسدود می‌کند و محدودیت زمان و اندازه دارد.
-- DNS در هر hop دوباره بررسی می‌شود و اتصال به IP عمومی اعتبارسنجی‌شده pin می‌شود تا DNS rebinding نتواند مقصد اتصال را تغییر دهد.
-- Jobها باید در برابر اجرای مجدد ایمن باشند.
-- اسرار فقط از متغیرهای محیطی دریافت می‌شوند و نباید در مخزن یا گزارش‌ها ثبت شوند.
-- پرس‌وجوهای SQL باید پارامتری باشند و تغییرات Schema فقط از طریق Alembic Migration انجام شوند.
-- هیچ قابلیتی بدون اجرای تست و بررسی خروجی واقعی، تکمیل‌شده اعلام نمی‌شود.
+- دریافت وب فقط از مسیر Fetcher امن انجام می‌شود؛ parser فید و extractor هیچ downloader شبکه‌ای ندارند.
+- مقصدهای محلی و خصوصی حتی پس از redirect مسدود می‌شوند؛ DNS در هر hop دوباره بررسی و socket به IP اعتبارسنجی‌شده pin می‌شود.
+- Jobها باید در برابر اجرای مجدد، رقابت چند Worker و crash فرایند ایمن باشند.
+- اسرار و URLهای حاوی query محرمانه نباید در log، پیام خطا یا خروجی CLI چاپ شوند.
+- حذف Article دارای سابقهٔ Review یا Publication و حذف Source دارای Article/Job از طریق FKهای RESTRICT مسدود است؛ حذف Aliasهای وابسته به Article مجاز به cascade است.
+- تغییر Schema فقط از طریق Alembic Migration انجام می‌شود.
+- سبز بودن CI فقط همان مسیرهای آزموده‌شده را تأیید می‌کند؛ جایگزین تست عملیاتی یا ممیزی امنیتی نیست.
 
 ## نیازمندی‌ها
 
 - Python 3.12 یا بالاتر
 - PostgreSQL 16 یا سازگار
-- کدگذاری دیتابیس PostgreSQL باید UTF8 باشد. دیتابیس‌های SQL_ASCII پشتیبانی نمی‌شوند.
+- کدگذاری دیتابیس PostgreSQL باید UTF8 باشد؛ SQL_ASCII پشتیبانی نمی‌شود.
 
-برای ساخت دیتابیس جدید با کدگذاری UTF8:
+ساخت دیتابیس جدید با کدگذاری UTF8:
 
 ~~~sql
 CREATE DATABASE metal_intelligence
@@ -36,7 +38,7 @@ CREATE DATABASE metal_intelligence
 
 ## راه‌اندازی محیط توسعه
 
-ابتدا ابزار `uv` نسخهٔ `0.13.17` را مستقل از محیط مجازی پروژه نصب کنید؛ برای نمونه با `pipx`:
+ابتدا uv نسخهٔ 0.13.17 را نصب کنید:
 
 ~~~bash
 pipx install uv==0.13.17
@@ -44,103 +46,98 @@ uv sync --locked --extra dev
 cp .env.example .env
 ~~~
 
-فرمان `uv sync` محیط مجازی `.venv` را ایجاد و دقیقاً نسخه‌های ثبت‌شده در `uv.lock` را نصب می‌کند. پس از تغییر وابستگی‌ها، فایل قفل را با `uv lock` به‌روزرسانی و همراه تغییرات ثبت کنید.
+سپس مقدار METAL_AI_DATABASE_URL را در .env تنظیم کنید. این فایل در Git ثبت نمی‌شود.
 
-سپس مقدار `METAL_AI_DATABASE_URL` را در فایل محلی `.env` تنظیم کنید. فایل `.env` در Git ثبت نمی‌شود.
+اجرای migrationها و بررسی پایگاه داده:
 
-## فرمان‌های موجود
+~~~bash
+uv run --locked alembic upgrade head
+uv run --locked alembic check
+uv run --locked python -m metal_intelligence db-check
+~~~
+
+## فرمان‌ها
 
 | کار | فرمان |
 |---|---|
-| نصب وابستگی‌های قفل‌شده | uv sync --locked --extra dev |
-| اجرای Migrationها | uv run --locked alembic upgrade head |
-| بررسی اختلاف مدل و دیتابیس | uv run --locked alembic check |
-| بررسی اتصال و کدگذاری دیتابیس | uv run --locked python -m metal_intelligence db-check |
-| تست‌ها | uv run --locked pytest -q |
-| اجرای یک دور Worker | uv run --locked python -m metal_intelligence worker-once |
-| اجرای Worker با سقف منابع | uv run --locked python -m metal_intelligence worker-once --limit 10 |
-| ثبت یا فعال‌سازی بازبین | uv run --locked python -m metal_intelligence reviewer-register --issuer <issuer> --subject <subject> --display-name <name> |
-| ثبت تصمیم بازبینی | uv run --locked python -m metal_intelligence review --article-id <uuid> --issuer <issuer> --subject <subject> --decision approve --legal-basis licensed |
-| رد مقاله (note اجباری) | uv run --locked python -m metal_intelligence review --article-id <uuid> --issuer <issuer> --subject <subject> --decision reject --note <دلیل> |
+| اجرای تست‌ها | uv run --locked pytest -q |
+| اجرای lint | uv run --locked ruff check . |
+| بررسی قالب | uv run --locked ruff format --check . |
+| اجرای یک چرخهٔ صف پایدار | uv run --locked python -m metal_intelligence worker |
+| محدود کردن تعداد Jobهای چرخه | uv run --locked python -m metal_intelligence worker --max-jobs 10 |
+| اجرای Worker قدیمی و بدون صف پایدار | uv run --locked python -m metal_intelligence worker-once |
+| ثبت بازبین | uv run --locked python -m metal_intelligence reviewer-register --issuer <issuer> --subject <subject> --display-name <name> |
+| تصمیم Review | uv run --locked python -m metal_intelligence review --article-id <uuid> --issuer <issuer> --subject <subject> --decision approve --legal-basis <basis> |
 | ایجاد WordPress Draft | uv run --locked python -m metal_intelligence publish-draft --article-id <uuid> |
 
-## استخراج محتوا و Worker
-
-ماژول `extraction` با `html.parser` استاندارد و بدون وابستگی خارجی، عنوان، پاراگراف‌ها و تاریخ انتشار را از HTML دریافت‌شده استخراج می‌کند. محتوای اجرایی `script` و `style` وارد خروجی نمی‌شود و ورودی فقط به‌عنوان داده پردازش می‌شود. `dateModified` به‌عنوان تاریخ انتشار پذیرفته نمی‌شود.
-
-Worker منابع فعال را دریافت و مقاله را در جدول `articles` ذخیره می‌کند. URLهای درخواستی جایگزین در جدول `article_url_aliases` ثبت می‌شوند تا اجرای مجدد حتی در حالت چند منبع با یک URL نهایی مشترک، بدون درخواست HTTP اضافی انجام شود. خطاهای گذرا ذخیره نمی‌شوند تا در اجرای بعدی دوباره تلاش شوند.
-
-## مرحلهٔ ۴: بازبینی انسانی و WordPress Draft
-
-وضعیت بازبینی مستقل از وضعیت استخراج مقاله است. `review_status` فقط یکی از `pending`، `approved` یا `rejected` است. برای هر تصمیم، هویت بازبین از ترکیب `issuer` و `subject` یک ارائه‌دهندهٔ هویت معتبر در جدول `reviewers` resolve می‌شود و رویداد آن در `article_review_events` ثبت می‌گردد.
-
-چرخه‌های وضعیت مقاله و WordPress جدا هستند: `Article.status` فقط وضعیت دریافت/استخراج داخلی را ثبت می‌کند. ساخت WordPress Draft این مقدار را از `extracted` تغییر نمی‌دهد؛ مقدار `published` فقط برای انتشار عمومیِ صریحاً تأییدشده رزرو است. وضعیت عملیات سمت WordPress فقط در `wordpress_publications.status` نگهداری می‌شود (`creating`، `uncertain`، `conflict`، `failed` یا `created`). بنابراین `created` در جدول انتشار به معنی Draft ساخته‌شده است، نه انتشار عمومی مقاله.
-
-`VerifiedReviewerIdentity` فقط باید در لایهٔ مورداعتماد برنامه از claims توکن امضاشده و اعتبارسنجی‌شده ساخته شود. فرمان‌های `reviewer-register` و `review` یک **گردش‌کار اپراتوری با اعتماد به محیط اجرای CLI** هستند، نه احراز هویت مستقل بازبین: مقادیر `--issuer` و `--subject` امضا یا از IdP اعتبارسنجی نمی‌شوند و هر فردی که به اجرای CLI دسترسی داشته باشد و شناسهٔ یک بازبین ثبت‌شده را بداند، می‌تواند تصمیم را به نام همان بازبین ثبت کند. این سامانه تا پیاده‌سازی اعتبارسنجی واقعی هویت (OIDC/middleware) نباید به‌عنوان سامانهٔ بازبینی با هویت تأییدشده ارائه شود؛ مسئولیت صحت `issuer` و `subject` با اپراتور اجراکننده است. قبل از قرار دادن این سرویس پشت HTTP عمومی، احراز هویت و مجوزدهی بالادستی باید پیاده‌سازی و آزموده شود.
-
-تأیید یک مقاله بدون اعلام مبنای حقوقی پذیرفته نمی‌شود. `legal_basis` باید یکی از `licensed`، `permission`، `fair_use`، `public_domain` یا `excerpt_only` باشد؛ در سطح دیتابیس نیز constraint تأیید بدون مبنای حقوقی و رد همراه با مبنای حقوقی را رد می‌کند و مقدار در رویداد ممیزی هم ثبت می‌شود.
-
-تا پیاده‌سازی فیلد و گردش‌کار «گزیدهٔ تأییدشده»، انتشار مقاله با مبنای `excerpt_only` مسدود است: `publish-draft` با `ExcerptPublicationBlockedError` رد می‌شود، درخواستی به WordPress نمی‌رود و رکورد عملیاتی ساخته نمی‌شود؛ retry این خطا را رفع نمی‌کند.
-
-تنظیمات WordPress اختیاری‌اند و از Environment خوانده می‌شوند:
-
-~~~dotenv
-METAL_AI_WORDPRESS_BASE_URL=https://wordpress.example.com
-METAL_AI_WORDPRESS_USERNAME=metal-ai-editor
-METAL_AI_WORDPRESS_APPLICATION_PASSWORD=xxxx xxxx xxxx xxxx xxxx xxxx
-METAL_AI_WORDPRESS_TIMEOUT_SECONDS=15
-~~~
-
-در محیط عملیاتی Application Password فقط روی HTTPS استفاده می‌شود. کلاینت redirect را دنبال نمی‌کند، بدنهٔ پاسخ را به اندازهٔ محدود می‌خواند و هیچ header یا credentialای را در خطاها و لاگ‌ها افشا نمی‌کند. متد کلاینت فقط `operation_id`، عنوان و محتوا می‌پذیرد؛ فیلد status از سمت برنامه قابل تعیین نیست.
-
-برای جلوگیری از Draft تکراری پس از timeout، این پروژه به افزونهٔ همراه مخزن نیاز دارد: `wordpress-plugin/metal-intelligence-idempotency`. افزونه endpoint اختصاصی `/wp-json/metal-intelligence/v1/drafts` را فراهم می‌کند، `operation_id` را در جدول دارای کلید اصلی یکتا ثبت می‌کند و ساخت پست، meta و نگاشت عملیات را در یک تراکنش دیتابیس انجام می‌دهد. افزونه وضعیت پست را در سمت سرور به `draft` محدود می‌کند؛ کلاینت عمومی `/wp/v2/posts` به‌عنوان مسیر جایگزین استفاده نمی‌شود.
-
-برای نصب، پوشهٔ افزونه را در `wp-content/plugins` قرار دهید و آن را در پنل WordPress فعال کنید. افزونه جدول خودش را با InnoDB می‌سازد و پیش از هر درخواست موتور ذخیره‌سازی `wp_posts`، `wp_postmeta` و جدول افزونه را بررسی می‌کند؛ اگر هرکدام InnoDB نباشد یا قابل‌بررسی نباشد، endpoint با خطای امن متوقف می‌شود. برای Application Password یک کاربر اختصاصی با حداقل مجوز لازم بسازید. جزئیات قرارداد endpoint و محدودیت تراکنش در `wordpress-plugin/README.md` آمده است.
-
-عملیات هر مقاله در جدول `wordpress_publications` ثبت می‌شود. `operation_id` در retryها ثابت می‌ماند. timeout یا پاسخ مبهم به وضعیت `uncertain` می‌رود و درخواست بعدی با همان شناسه به endpoint idempotent ارسال می‌شود. موفقیت فقط وقتی ثبت می‌شود که WordPress شناسهٔ پست و وضعیت `draft` را تأیید کند.
-
-پاسخ HTTP 409 تعارض مشخص و تکرارپذیر است (پستِ متصل به `operation_id` حذف شده یا دیگر Draft نیست) و به وضعیت نهایی `conflict` می‌رود، نه `uncertain`. retry با همان `operation_id` مجاز است و تا رفع تعارض در سمت WordPress دوباره 409 می‌گیرد. رسیدگی اپراتور: پستِ مربوط به `operation_id` را در WordPress بررسی کنید (بازگرداندن وضعیت پست به Draft یا پذیرش اینکه این انتشار کامل/ناممکن است) و سپس `publish-draft` را دوباره اجرا کنید. تکرار بی‌پایان در وضعیت `uncertain` رخ نمی‌دهد.
-
-درخواست‌هایی که هرگز معتبر نخواهند بود (عنوان خالی، محتوای escape‌شدهٔ بیش از ۲ میلیون نویسه) پیش از ساخت رکورد عملیات با `InvalidPublicationRequestError` رد می‌شوند؛ رکوردی در وضعیت `creating` باقی نمی‌ماند و retry بی‌فایده انجام نمی‌شود. عنوان جایگزین (URL) نیز به سقف ۵۰۰ نویسهٔ endpoint کوتاه می‌شود.
-
-سابقهٔ ممیزی بازبینی با حذف مقاله پاک نمی‌شود: کلید خارجی `article_review_events.article_id` از نوع `RESTRICT` است و حذف مقالهٔ دارای رویداد بازبینی در سطح دیتابیس رد می‌شود تا مسیر بایگانی یا حذف نرم رویدادها بعداً تعیین تکلیف شود.
-
-فعال‌سازی افزونه روی WordPress واقعی، provision بازبین‌ها، اتصال به ارائه‌دهندهٔ هویت و آزمون end-to-end در محیط آزمایشی، مراحل استقرار هستند و با تست‌های محلی/CI جایگزین نمی‌شوند.
-
-## آزمون پذیرش WordPress/MySQL
-
-پشتهٔ آزمون پذیرش در `docker-compose.acceptance.yml` است: MySQL 8، WordPress با افزونهٔ `metal-intelligence-idempotency` (سوارشده از مخزن) و wp-cli. سناریوها در `tests/acceptance/test_wordpress_acceptance.py` هستند: ساخت Draft واقعی، retry با همان `operation_id` برگرداندن همان پست، درخواست‌های هم‌زمان فقط یک پست می‌سازند، تغییر وضعیت پست سمت سرور به 409 قطعی می‌رسد و پس از بازگرداندن وضعیت همان پست بازیابی می‌شود، و `operation_id` نامعتبر با 400 رد می‌شود.
-
-اجرای محلی (روی هر ماشین دارای Docker):
-
-~~~bash
-docker compose -f docker-compose.acceptance.yml up -d --wait wordpress
-docker compose -f docker-compose.acceptance.yml run --rm wpcli core install --url=http://127.0.0.1:8090 --title=Acceptance --admin_user=metal-ai --admin_password=acceptance-only-password --admin_email=metal-ai@example.test --skip-email
-docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 plugin activate metal-intelligence-idempotency
-docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 rewrite structure '/%postname%/'
-docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 rewrite flush --hard
-APP_PASSWORD=$(docker compose -f docker-compose.acceptance.yml run --rm wpcli --url=http://127.0.0.1:8090 user application-password create metal-ai acceptance --porcelain)
-export METAL_AI_ACCEPTANCE_BASE_URL=http://127.0.0.1:8090
-export METAL_AI_ACCEPTANCE_USERNAME=metal-ai
-export METAL_AI_ACCEPTANCE_APPLICATION_PASSWORD="$APP_PASSWORD"
-export METAL_AI_ACCEPTANCE_WPCLI="docker compose -f docker-compose.acceptance.yml run --rm wpcli"
-uv run --locked pytest -q tests/acceptance
-~~~
-
-بدون این متغیرهای محیطی، آزمون‌های یکپارچه skip می‌شوند؛ آزمون‌های واحدِ محافظ URL همیشه اجرا می‌شوند. اگر `METAL_AI_ACCEPTANCE_BASE_URL` تنظیم شده باشد ولی مقصد IP عددی loopback با HTTP و پورت صریح نباشد، collection آزمون فوراً با خطا متوقف می‌شود و هیچ درخواست شبکه‌ای ارسال نمی‌کند. job مستقل `acceptance` در CI همین پشته را روی GitHub Actions بالا می‌آورد.
-
-**حالت loopback ناامن:** استثنای HTTP فقط برای آزمون محلی است و تنها IP عددی loopback (`127.0.0.0/8` یا `::1`) با پورت صریح را می‌پذیرد؛ نام‌هایی مانند `localhost`، مقصدهای HTTPS خارجی، URL دارای userinfo/path/query/fragment و هر مقصد غیر-loopback رد می‌شوند. پورت Docker نیز فقط روی `127.0.0.1` میزبان منتشر می‌شود. این استثنا هرگز برای محیط تولید نیست؛ تولید فقط HTTPS است.
+فرمان worker یک چرخهٔ کوتاه اجرا می‌کند و daemon دائمی یا scheduler داخلی نیست. آن را می‌توان از cron یا systemd timer مثلاً هر ۳۰ ثانیه فراخوانی کرد. اجرای دوباره در همان schedule slot Job تکراری ایجاد نمی‌کند.
 
 ## دریافت امن وب
 
-تابع `fetch_url` فقط URLهای HTTP(S) معتبر را می‌پذیرد. نام میزبان با DNS به رکوردهای A و AAAA resolve می‌شود؛ وجود حتی یک IP غیرعمومی باعث رد مقصد می‌شود و اتصال مستقیماً به IP عمومی اعتبارسنجی‌شده pin می‌شود. در HTTPS، نام میزبان اصلی برای SNI و بررسی گواهی TLS حفظ می‌شود. هر redirect از ابتدا resolve و اعتبارسنجی می‌شود.
+تابع fetch_url فقط URLهای HTTP(S) معتبر را می‌پذیرد. نام میزبان با DNS به رکوردهای A و AAAA resolve می‌شود؛ وجود IP غیرعمومی باعث رد مقصد می‌شود و اتصال مستقیماً به IP عمومی اعتبارسنجی‌شده pin می‌شود. در HTTPS نام میزبان اصلی برای SNI و بررسی گواهی TLS حفظ می‌شود. هر redirect از ابتدا resolve و اعتبارسنجی می‌شود.
 
-مهلت کلی دریافت شامل اتصال TCP، مذاکرهٔ TLS، دریافت status و headerها و خواندن بدنهٔ پاسخ است. watchdog در صورت پایان مهلت socket فعال را قطع می‌کند. اندازهٔ پاسخ، تعداد redirectها و User-Agent محدودند. هدرهای framing تکراری یا مبهم رد می‌شوند؛ Content-Length نامعتبر، پاسخ ناقص و محتوای فشردهٔ اعلام‌نشده نیز پذیرفته نمی‌شوند.
+مهلت کلی دریافت شامل اتصال TCP، مذاکرهٔ TLS، دریافت status و headerها و خواندن بدنهٔ پاسخ است. اندازهٔ پاسخ، تعداد redirectها و User-Agent محدودند. پاسخ ناقص، framing مبهم و محتوای فشردهٔ اعلام‌نشده پذیرفته نمی‌شوند.
 
-اعتبارسنجی IP علاوه بر محدوده‌های غیرعمومی، multicast، IPv4-mapped IPv6، prefixهای استاندارد NAT64 شناخته‌شده، Teredo و 6to4 حاوی IPv4 غیرعمومی را نیز بررسی می‌کند. مقصدهای زیرساختی شناخته‌شده‌ای که ممکن است با IP ظاهراً عمومی در شبکهٔ ابری به‌صورت داخلی route شوند نیز مسدودند: Azure WireServer یعنی `168.63.129.16` و endpointهای خصوصی IBM Cloud در `161.26.0.0/16` و `166.8.0.0/14`. در محیط عملیاتی باید کنترل خروجی شبکه (egress firewall) نیز دسترسی به شبکه‌های خصوصی، link-local و مقصدهای داخلی را مسدود کند. اعتبارسنجی برنامه جایگزین سیاست شبکه نیست.
+اعتبارسنجی IP علاوه بر محدوده‌های غیرعمومی، multicast، IPv4-mapped IPv6، prefixهای استاندارد NAT64 شناخته‌شده، Teredo و 6to4 حاوی IPv4 غیرعمومی را نیز بررسی می‌کند. endpointهای زیرساختی شناخته‌شدهٔ ابری که ممکن است با IP ظاهراً عمومی به‌صورت داخلی route شوند نیز مسدودند. اعتبارسنجی برنامه جایگزین سیاست egress firewall نیست؛ محیط عملیاتی باید دسترسی خروجی به شبکه‌های خصوصی، link-local و مقصدهای داخلی را نیز مسدود کند.
 
-مقادیر پیش‌فرض `fetch_url`: سقف بدنهٔ پاسخ ۲٬۰۰۰٬۰۰۰ بایت، مهلت کلی ۱۵ ثانیه و حداکثر ۵ redirect است. محتوای دریافت‌شده همچنان دادهٔ غیرقابل‌اعتماد محسوب می‌شود.
+مقادیر پیش‌فرض fetch_url: حداکثر بدنهٔ ۲٬۰۰۰٬۰۰۰ بایت، مهلت کلی ۱۵ ثانیه و حداکثر ۵ redirect. Feed parser سقف ۲٬۰۰۰٬۰۰۰ بایت و ۱۰۰ ورودی دارد.
 
-## آزمون‌ها و CI
+## دریافت RSS و Atom
 
-آزمون‌ها علاوه بر mockهای DNS و HTTP، از socket واقعی روی loopback برای بررسی پاسخ ناقص، پاسخ تدریجی و TLS handshake معطل‌شده استفاده می‌کنند. CI قالب کد، Migrationهای PostgreSQL، تطابق مدل و Schema، بررسی اتصال و مجموعهٔ تست‌ها را اجرا می‌کند. Job اجباری `test` پس از `acceptance` اجرا می‌شود و در صورت شکست یا لغو پذیرش WordPress/MySQL عمداً fail می‌شود؛ بنابراین با الزام فعلی check با نام `test`، آزمون پذیرش نیز شرط ادغام است. افزونهٔ PHP نیازمند آزمون استقرار روی WordPress آزمایشی است و سبز شدن CI پایتون به‌تنهایی آن را تأیید نمی‌کند.
+ماژول parse_feed فقط bytes دریافتی را می‌پذیرد. URL فید هرگز به feedparser داده نمی‌شود؛ دریافت فید فقط از مسیر fetch_url انجام می‌شود. parser از RSS و Atom پشتیبانی می‌کند، لینک‌های نسبی را نسبت به URL نهایی Feed resolve می‌کند، ورودی‌های تکراری را حذف می‌کند و URLهای غیر HTTP(S) را نمی‌پذیرد.
+
+DTD و ENTITY، XML خراب، payload خالی، Feed بزرگ‌تر از ۲ MB و Feed دارای بیش از ۱۰۰ ورودی رد می‌شوند. فقط تاریخ انتشار publication پذیرفته می‌شود؛ updated یا زمان دریافت جایگزین آن نیستند. تاریخ بدون timezone به‌صورت NULL باقی می‌ماند.
+
+description و summary فید برای ساخت متن مقاله استفاده نمی‌شوند. Worker برای هر ورودی صفحهٔ اصلی را از طریق Fetcher امن دریافت و سپس آن را استخراج می‌کند. اگر Source مستقیماً یک صفحهٔ HTML باشد، همان پاسخ دریافت‌شده پردازش می‌شود و درخواست شبکهٔ دوم ساخته نمی‌شود. Feedهای mislabelled با تشخیص نوع محتوا و ریشهٔ XML از HTML تفکیک می‌شوند.
+
+## Article، Canonical URL و Deduplication
+
+جدول articles مدل جاری سامانه است و با مدل قدیمی PR #2 جایگزین نشده است:
+
+- requested_url: URLای که برای دریافت مقاله درخواست شده است.
+- url: URL نهایی پس از redirect؛ قید یکتای سراسری دارد.
+- extracted_text: متن استخراج‌شده از صفحهٔ HTML، نه summary فید.
+- published_at: تاریخ انتشار قابل‌اعتماد و timezone-aware؛ در نبود شواهد NULL می‌ماند.
+- content_hash: SHA-256 متن استخراج‌شده.
+- status: چرخهٔ دریافت/استخراج Article؛ مقادیر فعلی new، extracted و published هستند.
+
+جدول article_url_aliases URLهای ورودی جایگزین را به Article موجود نگاشت می‌کند. اگر چند Feed یا Source به یک URL نهایی redirect شوند، قید یکتای articles.url از ثبت Article تکراری جلوگیری می‌کند و aliasها برای اجرای بعدی حفظ می‌شوند. محتوای Article دارای وضعیت extracted یا published در اجرای مجدد بازنویسی نمی‌شود.
+
+استخراج HTML از FetchResponse دریافت‌شده انجام می‌شود. Trafilatura فقط بایت‌های پاسخ را پردازش می‌کند و هیچ تابع downloader شبکه‌ای فراخوانی نمی‌شود. response.final_url صرفاً context استخراج است؛ URL اصلی مقاله از ورودی Feed/Source نگهداری می‌شود و rel=canonical صفحه به‌تنهایی URL اصلی یا کلید Deduplication را تغییر نمی‌دهد.
+
+## صف پایدار PostgreSQL
+
+جدول ingestion_jobs هر Source فعال را در schedule slotهای زمان‌بندی‌شده ثبت می‌کند. قید یکتایی (source_id, scheduled_for) enqueue هم‌زمان و تکراری را مهار می‌کند.
+
+- Claim با SELECT ... FOR UPDATE SKIP LOCKED انجام می‌شود؛ چند Worker می‌توانند Jobهای متفاوت را هم‌زمان بردارند.
+- افزایش attempts، ایجاد lease و تغییر وضعیت به running در یک تراکنش انجام می‌شود.
+- attempts نقش fencing token نسل Job را دارد؛ heartbeat و نهایی‌سازی فقط برای Job، وضعیت و attempt فعلی مجازند.
+- heartbeat با Session مستقل تقریباً هر یک‌سوم lease آن را تمدید می‌کند. شکست heartbeat یا از دست رفتن مالکیت، Worker را از ثبت اثر جانبی بازمی‌دارد.
+- شبکه و استخراج بیرون از تراکنش نوشتن انجام می‌شوند. هنگام ذخیره، ابتدا ردیف Job با FOR UPDATE قفل و مالکیت/lease دوباره بررسی می‌شود؛ Article، aliasها و وضعیت نهایی Job در همان تراکنش commit می‌شوند.
+- Job منقضی‌شده با attempts باقی‌مانده قابل reclaim است. Reaper، Job منقضی‌شده‌ای را که تمام تلاش‌ها را مصرف کرده به وضعیت نهایی failed منتقل می‌کند.
+- retry پیش‌فرض سه تلاش با backoff نمایی ۳۰ ثانیه و سقف یک ساعت دارد. خطاها فقط با نام کلاس ذخیره می‌شوند؛ متن exception، URL و محتوای response ذخیره نمی‌شوند.
+- timeout هر دریافت حداکثر ۱۵ ثانیه و timeout کل Job به‌طور پیش‌فرض ۳۰۰ ثانیه است. timeout درخواست از زمان باقی‌ماندهٔ Job بیشتر نمی‌شود.
+
+تنظیمات Worker از طریق متغیرهای METAL_AI_WORKER_* در .env قابل تغییرند: فاصلهٔ schedule، حداکثر تلاش‌ها، lease، timeout کلی Job و backoff. در این مرحله Worker دائمی، API مدیریت منابع، Robots.txt و rate limiting per-host پیاده‌سازی نشده‌اند.
+
+## Review و WordPress Draft
+
+بازبینی انسانی و مبنای حقوقی انتشار مستقل از استخراج هستند. تأیید بدون مبنای حقوقی معتبر مجاز نیست. excerpt_only تا زمانی که مسیر تأیید و انتشار excerpt پیاده‌سازی نشود، مانع انتشار متن کامل است.
+
+Publisher فقط WordPress Draft ایجاد می‌کند. وضعیت Article، رویدادهای Audit Review و وضعیت WordPressPublication مستقل‌اند. ایجاد Draft به معنی public publish نیست و در این مرحله مسیر خودکار انتشار عمومی وجود ندارد.
+
+حذف Source دارای Article یا Job با FK از نوع RESTRICT مسدود است. حذف Article دارای سابقهٔ Review یا Publication نیز مسدود است تا سابقهٔ حقوقی/عملیاتی از بین نرود. Aliasها دادهٔ وابسته‌اند و در صورت حذف مجاز Article می‌توانند cascade شوند؛ Articleهای دارای سوابق مهم در مسیر عادی حذف نمی‌شوند.
+
+## محدودیت‌های باقی‌مانده
+
+- Robots.txt و rate limiting per-host هنوز اضافه نشده‌اند.
+- API یا پنل مدیریت Sourceها، دسته‌ها و زمان‌بندی‌ها وجود ندارد.
+- موتور AI، تشخیص ارتباط موضوعی، استخراج entity و خلاصه‌سازی فارسی هنوز پیاده‌سازی نشده‌اند.
+- سیاست مجوز تصویر و انتخاب تصویر مجاز کامل نشده است.
+- سامانهٔ مانیتورینگ، Backup/Restore و استقرار production هنوز آماده نیستند.
+
+## آزمون و CI
+
+CI شامل lint/format، PostgreSQL Migration upgrade/downgrade/re-upgrade، alembic check، تست‌های واحد، تست‌های یکپارچگی PostgreSQL و WordPress/MySQL acceptance واقعی به‌همراه PHP lint است. تست‌های PostgreSQL برای SKIP LOCKED و enqueue رقابتی فقط در CI با TEST_DATABASE_URL اجرا می‌شوند.
+
+موفقیت این تست‌ها فقط رفتارهای پوشش‌داده‌شده را تأیید می‌کند و معادل تست end-to-end کل سامانه در محیط production نیست.
