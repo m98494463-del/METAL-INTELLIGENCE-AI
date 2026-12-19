@@ -7,17 +7,28 @@ from metal_intelligence.models.article import (
     Article,
     ArticleUrlAlias,
 )
+from metal_intelligence.models.feed import FeedEntry, FeedState
 from metal_intelligence.models.review import ArticleReviewEvent, Reviewer
-from metal_intelligence.models.source import Source
+from metal_intelligence.models.source import (
+    SOURCE_KIND_FEED,
+    SOURCE_KIND_PAGE,
+    SOURCE_KINDS,
+    Source,
+)
 from metal_intelligence.models.wordpress_publication import WordPressPublication
 
 __all__ = [
     "ARTICLE_STATUSES",
     "LEGAL_BASES",
     "REVIEW_STATUSES",
+    "SOURCE_KIND_FEED",
+    "SOURCE_KIND_PAGE",
+    "SOURCE_KINDS",
     "Article",
     "ArticleReviewEvent",
     "ArticleUrlAlias",
+    "FeedEntry",
+    "FeedState",
     "Reviewer",
     "Source",
     "WordPressPublication",

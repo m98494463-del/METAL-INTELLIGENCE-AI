@@ -84,6 +84,29 @@ class FetchTimeoutError(FetchError):
     """مهلت کلی دریافت به پایان رسیده است."""
 
 
+# سقف مقادیر هدرهای شرطی: ETag/Last-Modified واقعی بسیار کوتاه‌اند؛ مقدار
+# بلندتر نشانهٔ دادهٔ مخرب یا خراب است و به‌عنوان هدر بازتاب داده نمی‌شود.
+_CONDITIONAL_HEADER_MAX_LENGTH = 1024
+
+
+def validate_conditional_header(name: str, value: str | None) -> str | None:
+    """مقدار هدر شرطی درخواست را برای بازتاب ایمن اعتبارسنجی می‌کند.
+
+    None یا رشتهٔ خالی مجاز است (بدون شرط). مقدار باید قابل‌چاپ، بدون
+    نویسهٔ کنترلی (شامل CR/LF) و در سقف طول باشد؛ در غیر این صورت
+    ValueError می‌دهد تا مقادیر خراب هرگز به‌عنوان هدر HTTP نوشته نشوند.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{name} header value must be a non-empty string or None.")
+    if len(value) > _CONDITIONAL_HEADER_MAX_LENGTH or any(
+        ord(char) < 0x20 or ord(char) == 0x7F for char in value
+    ):
+        raise ValueError(f"{name} header value is invalid.")
+    return value
+
+
 @dataclass(frozen=True)
 class FetchResponse:
     """پاسخ محدودشده HTTP."""
@@ -394,6 +417,7 @@ def _request_one_ip(
     deadline: float,
     user_agent: str,
     max_bytes: int,
+    conditional_headers: Mapping[str, str] | None = None,
 ):
     remaining = _remaining_time(deadline)
     connection = _build_pinned_connection(parsed_url, address, remaining)
@@ -418,6 +442,9 @@ def _request_one_ip(
         "Accept-Encoding": "identity",
         "Connection": "close",
     }
+    if conditional_headers:
+        # مقادیر پیش‌تر با validate_conditional_header اعتبارسنجی شده‌اند.
+        headers.update(conditional_headers)
     target = urlunsplit(("", "", parsed_url.path or "/", parsed_url.query, ""))
 
     try:
@@ -466,6 +493,9 @@ def fetch_url(
     max_bytes: int = 2_000_000,
     max_redirects: int = 5,
     user_agent: str = "MetalIntelligenceAI/0.1 (+secure-fetch)",
+    if_none_match: str | None = None,
+    if_modified_since: str | None = None,
+    allow_not_modified: bool = False,
 ) -> FetchResponse:
     """یک URL عمومی HTTP(S) را با محدودیت منابع دریافت می‌کند.
 
@@ -474,6 +504,12 @@ def fetch_url(
     تغییر پاسخ DNS بین اعتبارسنجی و اتصال نمی‌تواند مقصد socket را
     عوض کند. هر redirect نیز همین روند را تکرار می‌کند. مهلت کلی شامل
     TCP/TLS، دریافت headerها و خواندن body است.
+
+    if_none_match و if_modified_since برای Conditional GET (ETag/
+    Last-Modified) است و هر دو باید با validate_conditional_header
+    پاک‌سازی شده باشند. با allow_not_modified=True پاسخ 304 به‌جای خطا
+    به‌صورت موفق با بدنهٔ خالی برمی‌گردد؛ پیش‌فرض رفتار پیشین را حفظ
+    می‌کند (304 خطا است).
     """
     finite_timeout = False
     if isinstance(timeout, (int, float)) and not isinstance(timeout, bool):
@@ -494,6 +530,15 @@ def fetch_url(
         or any(ord(char) < 0x20 or ord(char) > 0x7E for char in user_agent)
     ):
         raise ValueError("user_agent must contain 1-512 printable ASCII characters.")
+    if not isinstance(allow_not_modified, bool):
+        raise ValueError("allow_not_modified must be a boolean.")
+    conditional_headers: dict[str, str] = {}
+    if_none_match = validate_conditional_header("If-None-Match", if_none_match)
+    if if_none_match is not None:
+        conditional_headers["If-None-Match"] = if_none_match
+    if_modified_since = validate_conditional_header("If-Modified-Since", if_modified_since)
+    if if_modified_since is not None:
+        conditional_headers["If-Modified-Since"] = if_modified_since
 
     try:
         current_url = normalize_source_url(url)
@@ -525,6 +570,7 @@ def fetch_url(
                     deadline,
                     user_agent,
                     max_bytes,
+                    conditional_headers or None,
                 )
                 break
             except (OSError, ssl.SSLError, http.client.HTTPException) as exc:
@@ -553,6 +599,16 @@ def fetch_url(
                 raise RedirectError("Redirect loop detected.")
             current_url = next_url
             continue
+
+        if status_code == 304 and allow_not_modified:
+            # پاسخ 304 بدنه ندارد؛ هدرهای شرطی معتبر بوده‌اند و منبع تغییری نکرده.
+            return FetchResponse(
+                requested_url=requested_url,
+                final_url=current_url,
+                status_code=304,
+                headers=response_headers,
+                body=b"",
+            )
 
         if not 200 <= status_code < 300:
             raise HTTPStatusError(status_code)

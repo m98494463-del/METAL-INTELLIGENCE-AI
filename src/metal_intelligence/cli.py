@@ -31,6 +31,23 @@ def _build_parser() -> argparse.ArgumentParser:
         help="سقف تعداد منابع پردازش‌شده در این دور",
     )
 
+    source_parser = subparsers.add_parser(
+        "source-add", help="ثبت منبع صفحه یا منبع feed (RSS/Atom)"
+    )
+    source_parser.add_argument("--name", required=True, help="نام نمایشی منبع")
+    source_parser.add_argument("--url", required=True, help="URL صفحه یا feed (فقط HTTP/HTTPS)")
+    source_parser.add_argument(
+        "--kind",
+        choices=["page", "feed"],
+        default="page",
+        help="نوع منبع: page (پیش‌فرض) یا feed",
+    )
+    source_parser.add_argument(
+        "--disabled",
+        action="store_true",
+        help="ثبت منبع در وضعیت غیرفعال",
+    )
+
     reviewer_parser = subparsers.add_parser(
         "reviewer-register", help="ثبت یا فعال‌سازی مجدد یک بازبین"
     )
@@ -124,9 +141,73 @@ def _cmd_worker_once(limit: int | None) -> int:
         f"{summary.skipped} skipped, "
         f"{summary.failed} failed."
     )
+    if summary.feeds_polled:
+        print(
+            f"  feeds polled: {summary.feeds_polled}, new feed entries: {summary.feed_entries_new}"
+        )
     for outcome in summary.outcomes:
         if not outcome.ok:
             print(f"  FAILED {outcome.source_url} ({outcome.error})", file=sys.stderr)
+    return 0
+
+
+def _cmd_source_add(name: str, url: str, kind: str, disabled: bool) -> int:
+    from sqlalchemy import select
+
+    from metal_intelligence.models import SOURCE_KIND_FEED, SOURCE_KIND_PAGE, Source
+    from metal_intelligence.urls import normalize_source_url
+
+    if kind not in (SOURCE_KIND_PAGE, SOURCE_KIND_FEED):
+        print(f"Source add failed: unknown kind {kind!r}.", file=sys.stderr)
+        return 1
+
+    normalized_name = name.strip()
+    if not normalized_name:
+        print("Source add failed: --name is required.", file=sys.stderr)
+        return 1
+
+    # نرمال‌سازی پیش از جست‌وجوی تکراری: دو رشتهٔ متفاوت (مثل تفاوت fragment)
+    # می‌توانند به یک URL canonical برسند و باید همان یک منبع دیده شوند.
+    try:
+        normalized_url = normalize_source_url(url)
+    except ValueError as exc:
+        # پیام‌های اعتبارسنجی URL امن‌اند و برای اپراتور مفیدند.
+        print(f"Source add failed: {exc}", file=sys.stderr)
+        return 1
+
+    engine = None
+    try:
+        engine = create_database_engine()
+        session = create_session_factory(engine)()
+        try:
+            existing = session.scalar(select(Source).where(Source.url == normalized_url))
+            if existing is not None:
+                # پیام شامل خود URL نیست تا توکن احتمالی query لو نرود.
+                print(
+                    "Source add failed: a source with this URL already exists "
+                    f"(source_id={existing.id}, kind={existing.kind}).",
+                    file=sys.stderr,
+                )
+                return 1
+            source = Source(
+                name=normalized_name,
+                url=normalized_url,
+                kind=kind,
+                enabled=not disabled,
+            )
+            session.add(source)
+            session.commit()
+            source_id = source.id
+        finally:
+            session.close()
+    except Exception as exc:
+        print(f"Source add failed ({type(exc).__name__}).", file=sys.stderr)
+        return 1
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+    print(f"Source registered: source_id={source_id} kind={kind} enabled={not disabled}")
     return 0
 
 
@@ -265,6 +346,8 @@ def main() -> int:
         return _cmd_db_check()
     if args.command == "worker-once":
         return _cmd_worker_once(args.limit)
+    if args.command == "source-add":
+        return _cmd_source_add(args.name, args.url, args.kind, args.disabled)
     if args.command == "reviewer-register":
         return _cmd_reviewer_register(args.issuer, args.subject, args.display_name)
     if args.command == "review":
