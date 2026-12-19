@@ -34,6 +34,13 @@ class Settings(BaseSettings):
     wordpress_application_password: SecretStr | None = None
     wordpress_timeout_seconds: float = 15.0
 
+    worker_poll_interval_minutes: int = 15
+    worker_max_attempts: int = 3
+    worker_job_lease_seconds: int = 1800
+    worker_job_timeout_seconds: int = 300
+    worker_retry_base_seconds: int = 30
+    worker_retry_max_seconds: int = 3600
+
     @field_validator("wordpress_base_url")
     @classmethod
     def validate_wordpress_base_url(cls, value: str | None, info) -> str | None:  # noqa: ANN001
@@ -108,6 +115,20 @@ class Settings(BaseSettings):
             raise ValueError("wordpress_application_password cannot be empty")
         if not 0 < self.wordpress_timeout_seconds <= 120:
             raise ValueError("wordpress_timeout_seconds must be between 0 and 120")
+
+        bounded_worker_values = (
+            ("worker_poll_interval_minutes", self.worker_poll_interval_minutes, 1, 1440),
+            ("worker_max_attempts", self.worker_max_attempts, 1, 20),
+            ("worker_job_lease_seconds", self.worker_job_lease_seconds, 1, 86400),
+            ("worker_job_timeout_seconds", self.worker_job_timeout_seconds, 1, 86400),
+            ("worker_retry_base_seconds", self.worker_retry_base_seconds, 1, 86400),
+            ("worker_retry_max_seconds", self.worker_retry_max_seconds, 1, 86400),
+        )
+        for field_name, value, minimum, maximum in bounded_worker_values:
+            if isinstance(value, bool) or not minimum <= value <= maximum:
+                raise ValueError(f"{field_name} must be between {minimum} and {maximum}")
+        if self.worker_retry_max_seconds < self.worker_retry_base_seconds:
+            raise ValueError("worker_retry_max_seconds must be >= worker_retry_base_seconds")
         return self
 
 
