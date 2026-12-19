@@ -184,11 +184,17 @@ def poll_feed_source(
                     total_entries=len(entries),
                 )
             except IntegrityError as exc:
+                # diagnostics برخی driverها lazy است؛ نام قید را قبل از rollback
+                # بخوان تا بعد از بستن اتصال نیز قابل‌تشخیص بماند.
+                recoverable = _is_recoverable_integrity_error(exc)
                 # هر IntegrityError ابتدا کل تراکنش را rollback می‌کند. فقط
                 # قیدهای یکتایی مشخص، رقابت طبیعی پولر محسوب و با بازپردازش همان
                 # پاسخ بازیابی می‌شوند؛ FK، CHECK و Schema خطای واقعی باقی می‌مانند.
                 session.rollback()
-                if attempt == 0 and _is_recoverable_integrity_error(exc):
+                if attempt == 0 and recoverable:
+                    # اشیای pending/persistent قبلی را از identity map خارج کن تا
+                    # retry وضعیت feed را از دیتابیس تازه بخواند، نه INSERT تکراری.
+                    session.expunge_all()
                     continue
                 raise
     except Exception:
