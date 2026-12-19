@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Protocol
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
