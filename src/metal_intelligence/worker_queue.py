@@ -383,23 +383,30 @@ def _article_is_extracted(
     session_factory: sessionmaker[Session],
     entry_url: str,
 ) -> bool:
+    """فقط وقتی یک Article هویت یکتای URL را تشکیل می‌دهد، دریافت مجدد را رد می‌کند."""
     with session_factory() as session:
-        article = session.scalar(
+        candidates = session.scalars(
             select(Article).where(
                 or_(Article.url == entry_url, Article.requested_url == entry_url)
             )
+        ).all()
+        alias = session.scalar(
+            select(ArticleUrlAlias).where(ArticleUrlAlias.requested_url == entry_url)
         )
-        if article is None:
-            alias = session.scalar(
-                select(ArticleUrlAlias).where(ArticleUrlAlias.requested_url == entry_url)
-            )
-            if alias is not None:
-                article = session.get(Article, alias.article_id)
-        return bool(
-            article is not None
-            and article.status in {"extracted", "published"}
-            and article.extracted_text.strip()
-        )
+        if alias is not None:
+            aliased_article = session.get(Article, alias.article_id)
+            if aliased_article is not None:
+                candidates.append(aliased_article)
+
+        # URL درخواست‌شده ممکن است در Article.requested_url و aliasها به دو رکورد
+        # متفاوت اشاره کند. در این حالت هرگز زودهنگام skip نکن؛ مرحلهٔ نهایی‌سازی
+        # باید تعارض هویت را ثبت کند، نه اینکه یک رکورد دلخواه را پنهان کند.
+        unique_candidates = {article.id: article for article in candidates}
+        if len(unique_candidates) != 1:
+            return False
+
+        article = next(iter(unique_candidates.values()))
+        return article.status in {"extracted", "published"} and bool(article.extracted_text.strip())
 
 
 def _process_source(
