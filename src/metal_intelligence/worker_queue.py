@@ -614,24 +614,39 @@ def _commit_job_result(
             return JobRunResult(status="lease_lost", job_id=job_id)
 
         extracted_count = 0
+        identity_conflict = False
         for outcome in outcomes:
             if outcome.extracted is None:
                 continue
-            if _persist_article_outcome(session, job.source_id, outcome):
-                extracted_count += 1
+            try:
+                # هر Article در savepoint مستقل ذخیره می‌شود تا تعارض یک URL
+                # باعث rollback نتایج سالم سایر ورودی‌های همان Feed نشود.
+                with session.begin_nested():
+                    inserted = _persist_article_outcome(session, job.source_id, outcome)
+                if inserted:
+                    extracted_count += 1
+            except ArticleIdentityConflictError:
+                identity_conflict = True
 
         has_item_failures = any(outcome.error_type is not None for outcome in outcomes)
-        failed = fatal_error_type is not None or has_item_failures
-        if failed:
+        failed = fatal_error_type is not None or has_item_failures or identity_conflict
+        if identity_conflict and not has_item_failures and fatal_error_type is None:
+            # نگاشت متناقض URL با retry رفع نمی‌شود؛ Job به وضعیت نهایی می‌رود.
+            status = "failed"
+            available_at = None
+            error_type = "ArticleIdentityConflictError"
+        elif failed:
             if attempt >= job.max_attempts:
                 status = "failed"
                 available_at = None
-                error_type = fatal_error_type or "SourceProcessingError"
             else:
                 status = "pending"
                 delay = min(retry_base_seconds * (2 ** (attempt - 1)), retry_max_seconds)
                 available_at = current + timedelta(seconds=delay)
-                error_type = fatal_error_type or "SourceProcessingError"
+            error_type = (
+                fatal_error_type
+                or ("ArticleIdentityConflictError" if identity_conflict else "SourceProcessingError")
+            )
         else:
             status = "succeeded"
             available_at = None
