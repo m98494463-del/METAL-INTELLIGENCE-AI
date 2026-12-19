@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -255,6 +258,89 @@ def test_postgres_heartbeat_renews_only_the_current_fenced_attempt():
             assert job is not None
             assert job.attempts == 2
             assert job.lease_expires_at == now + timedelta(minutes=5)
+    finally:
+        if source_id is not None:
+            with factory() as session:
+                session.execute(delete(IngestionJob).where(IngestionJob.source_id == source_id))
+                session.execute(delete(Source).where(Source.id == source_id))
+                session.commit()
+        engine.dispose()
+
+def test_actual_worker_process_crash_leaves_reclaimable_postgres_lease():
+    """یک subprocess پس از commit کردن claim ناگهانی خارج می‌شود؛ lease باید قابل بازیابی بماند."""
+    engine, factory = _factory()
+    source_id = None
+    now = datetime.now(UTC)
+    try:
+        with factory() as session:
+            source = Source(name="Process crash recovery", url=f"https://example.com/{uuid4()}")
+            session.add(source)
+            session.flush()
+            source_id = source.id
+            session.add(
+                IngestionJob(
+                    source_id=source.id,
+                    scheduled_for=now - timedelta(minutes=1),
+                    status="pending",
+                    attempts=0,
+                    max_attempts=2,
+                    available_at=now - timedelta(minutes=1),
+                )
+            )
+            session.commit()
+
+        # child پس از commit شدن claim با os._exit خارج می‌شود؛ finally/Session.close اجرا نمی‌شود.
+        child_script = """
+import os
+from datetime import UTC, datetime
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from metal_intelligence.worker_queue import _claim_next_job
+
+engine = create_engine(os.environ["TEST_DATABASE_URL"], pool_pre_ping=True)
+factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+claimed = _claim_next_job(factory, datetime.now(UTC), lease_seconds=1)
+if claimed is None:
+    os._exit(11)
+os._exit(0)
+"""
+        subprocess.run(
+            [sys.executable, "-c", child_script],
+            check=True,
+            timeout=15,
+            env=os.environ.copy(),
+        )
+
+        with factory() as session:
+            job = session.scalar(
+                select(IngestionJob).where(IngestionJob.source_id == source_id)
+            )
+            assert job is not None
+            crashed_job_id = job.id
+            assert job.status == "running"
+            assert job.attempts == 1
+            assert job.lease_expires_at is not None
+
+        # منتظر انقضای lease یک‌ثانیه‌ای فرزند می‌مانیم؛ سپس Worker والد آن را reclaim می‌کند.
+        time.sleep(1.2)
+        reclaimed = _claim_next_job(
+            factory,
+            datetime.now(UTC) + timedelta(milliseconds=100),
+            lease_seconds=30,
+        )
+        assert reclaimed is not None
+        reclaimed_job_id, reclaimed_source_id, attempt, max_attempts = reclaimed
+        assert reclaimed_job_id == crashed_job_id
+        assert reclaimed_source_id == source_id
+        assert attempt == 2
+        assert max_attempts == 2
+
+        with factory() as session:
+            job = session.get(IngestionJob, crashed_job_id)
+            assert job is not None
+            assert job.status == "running"
+            assert job.attempts == 2
+            assert job.lease_expires_at is not None
     finally:
         if source_id is not None:
             with factory() as session:
