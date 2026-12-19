@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Protocol
 
 from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from metal_intelligence.extraction import EmptyArticleError, ExtractionError, extract_article
 from metal_intelligence.feeds.parsing import FeedParseError
-from metal_intelligence.fetching import FetchError, fetch_url
+from metal_intelligence.fetching import FetchError, FetchResponse, fetch_url
 from metal_intelligence.models import (
     SOURCE_KIND_FEED,
     Article,
@@ -31,7 +31,24 @@ from metal_intelligence.services.feeds import poll_feed_source
 
 logger = logging.getLogger(__name__)
 
-FetchFunction = Callable[..., object]
+
+class FetchFunction(Protocol):
+    """قرارداد ساختاری تابع دریافت مورد استفادهٔ Worker.
+
+    منابع صفحه‌ای فقط URL می‌دهند؛ poll feed برای Conditional GET از
+    پارامترهای اختیاری هدرهای شرطی استفاده می‌کند.
+    """
+
+    def __call__(
+        self,
+        url: str,
+        *,
+        if_none_match: str | None = None,
+        if_modified_since: str | None = None,
+        allow_not_modified: bool = False,
+    ) -> FetchResponse:
+        """URL را دریافت و پاسخ کامل و محدودشدهٔ HTTP را برمی‌گرداند."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -58,6 +75,78 @@ class WorkerRunSummary:
     feeds_polled: int = 0
     feed_entries_new: int = 0
     outcomes: tuple[SourceOutcome, ...] = field(default_factory=tuple)
+
+
+def _integrity_error_constraint_name(error: IntegrityError) -> str | None:
+    """نام قید نقض‌شده را از driverهای پشتیبانی‌شده استخراج می‌کند."""
+    diagnostic = getattr(error.orig, "diag", None)
+    constraint_name = getattr(diagnostic, "constraint_name", None)
+    return constraint_name if isinstance(constraint_name, str) else None
+
+
+def _is_article_url_unique_violation(error: IntegrityError) -> bool:
+    """فقط نقض قید یکتای URL نهایی مقاله را به‌عنوان رقابت Worker می‌شناسد."""
+    constraint_name = _integrity_error_constraint_name(error)
+    if constraint_name is not None:
+        return constraint_name == "uq_articles_url"
+
+    # SQLite در تست‌های واحد نام قید را ارائه نمی‌کند؛ پیام ستون را بررسی می‌کنیم.
+    message = str(error.orig).lower()
+    return "unique constraint failed: articles.url" in message
+
+
+def _is_alias_url_unique_violation(error: IntegrityError) -> bool:
+    """فقط تعارض یکتایی URL alias را یک رقابت قابل بازیابی می‌شناسد."""
+    constraint_name = _integrity_error_constraint_name(error)
+    if constraint_name is not None:
+        return constraint_name == "uq_article_url_aliases_requested_url"
+
+    message = str(error.orig).lower()
+    return "unique constraint failed: article_url_aliases.requested_url" in message
+
+
+def _recover_duplicate_after_insert_race(
+    session: Session,
+    *,
+    source_url: str,
+    final_url: str,
+) -> Article | None:
+    """پس از برخورد یکتایی URL، مقالهٔ برندهٔ تراکنش رقیب را بازیابی می‌کند.
+
+    IntegrityError تراکنش جاری را در PostgreSQL نامعتبر می‌کند؛ بنابراین
+    ابتدا rollback لازم است. سپس در تراکنش تازه، مقالهٔ دارای URL نهایی
+    و مالکیت alias ورودی بررسی می‌شوند. فقط رقابت واقعی بر سر همان URL
+    موفق تلقی می‌شود؛ خطای نامرتبط یا alias متعلق به مقاله‌ای دیگر
+    همچنان به‌عنوان خطا به caller برمی‌گردد.
+    """
+    session.rollback()
+
+    winner = session.scalar(select(Article).where(Article.url == final_url))
+    if winner is None:
+        return None
+
+    alias = session.scalar(
+        select(ArticleUrlAlias).where(ArticleUrlAlias.requested_url == source_url)
+    )
+    if alias is not None:
+        return winner if alias.article_id == winner.id else None
+
+    session.add(ArticleUrlAlias(article_id=winner.id, requested_url=source_url))
+    try:
+        session.commit()
+    except IntegrityError as alias_error:
+        # فقط تعارض قید یکتای alias از رقابت طبیعی Workerها ناشی می‌شود.
+        # سایر IntegrityErrorها (مانند FK یا قیود دیگر) باید به caller برسند.
+        if not _is_alias_url_unique_violation(alias_error):
+            raise
+        session.rollback()
+        alias = session.scalar(
+            select(ArticleUrlAlias).where(ArticleUrlAlias.requested_url == source_url)
+        )
+        if alias is None or alias.article_id != winner.id:
+            return None
+
+    return winner
 
 
 def run_once(
@@ -203,16 +292,46 @@ def run_once(
                     status="extracted",
                 )
                 session.add(article)
-                session.flush()
-                # URL درخواستی این منبع نیز alias ثبت می‌شود تا حتی اگر منبع
-                # بعداً به URL دیگری تغییر کند یا حذف شود، شناسایی بدون HTTP ممکن بماند.
-                session.add(
-                    ArticleUrlAlias(
-                        article_id=article.id,
-                        requested_url=source_url,
+                try:
+                    session.flush()
+                    # URL درخواستی این منبع نیز alias ثبت می‌شود تا حتی اگر منبع
+                    # بعداً به URL دیگری تغییر کند یا حذف شود، شناسایی بدون HTTP ممکن بماند.
+                    session.add(
+                        ArticleUrlAlias(
+                            article_id=article.id,
+                            requested_url=source_url,
+                        )
                     )
-                )
-                session.commit()
+                    session.commit()
+                except IntegrityError as exc:
+                    # فقط نقض مشخص قید یکتای URL مقاله یک رقابت قابل‌بازیابی است؛
+                    # خطاهای FK، CHECK، alias و سایر قیود باید شکست واقعی بمانند.
+                    if not _is_article_url_unique_violation(exc):
+                        raise
+
+                    # دو Worker ممکن است پس از بررسی یکسان، هم‌زمان همین URL نهایی
+                    # را Insert کنند. قید یکتای articles.url برنده را تعیین می‌کند؛
+                    # بازنده باید مقالهٔ commit‌شده را بازیابی کند، نه اینکه منبع را
+                    # به‌اشتباه failed گزارش کند.
+                    winner = _recover_duplicate_after_insert_race(
+                        session,
+                        source_url=source_url,
+                        final_url=final_url,
+                    )
+                    if winner is None:
+                        raise exc
+
+                    skipped_count += 1
+                    outcomes.append(
+                        SourceOutcome(
+                            source_id=source_id,
+                            source_url=source_url,
+                            ok=True,
+                            article_id=winner.id,
+                        )
+                    )
+                    continue
+
                 extracted_count += 1
                 outcomes.append(
                     SourceOutcome(
