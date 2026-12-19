@@ -448,7 +448,7 @@ def extract_html(
         raise HTMLExtractionError("Extracted article text is shorter than the minimum length")
 
     raw_title = getattr(document, "title", None)
-    title = re.sub(r"\\s+", " ", raw_title).strip() if isinstance(raw_title, str) else None
+    title = re.sub(r"\s+", " ", raw_title).strip() if isinstance(raw_title, str) else None
     title = title[:500] if title else None
     if published_at is None:
         metadata_date = getattr(document, "date", None)
