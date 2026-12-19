@@ -97,6 +97,11 @@ def _same_url(left: str, right: str) -> bool:
 
 
 def _get_or_new_state(session: Session, source_id: uuid.UUID) -> FeedState:
+    # session.get فقط identity mapِ persistent را بررسی می‌کند و شیء pending
+    # را برنمی‌گرداند؛ در feed خالی این باعث ساخت دو row با یک PK می‌شد.
+    for pending in session.new:
+        if isinstance(pending, FeedState) and pending.source_id == source_id:
+            return pending
     state = session.get(FeedState, source_id)
     if state is None:
         state = FeedState(source_id=source_id)

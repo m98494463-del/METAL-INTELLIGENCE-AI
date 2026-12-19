@@ -748,3 +748,23 @@ def test_non_page_source_collision_does_not_cause_repeated_writes(session_factor
         assert entry.last_changed_at == first_changed_at
         assert entry.materialized_source_id is None
         assert len(session.scalars(select(Source)).all()) == 2
+
+
+def test_empty_feed_creates_one_state_without_duplicate_insert(session_factory, feed_source):
+    body = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>Empty</title></channel></rss>
+    """
+    fetcher = _fetcher_with_body(body, headers={"etag": '"empty-v1"'})
+
+    with session_factory() as session:
+        result = poll_feed_source(
+            session, source_id=feed_source, source_url=FEED_URL, fetch=fetcher
+        )
+        assert result.not_modified is False
+        assert result.new_entries == 0
+        assert result.total_entries == 0
+        states = session.scalars(select(FeedState)).all()
+        assert len(states) == 1
+        assert states[0].etag == '"empty-v1"'
+        assert states[0].last_status == "fetched"
+        assert session.scalars(select(FeedEntry)).all() == []
