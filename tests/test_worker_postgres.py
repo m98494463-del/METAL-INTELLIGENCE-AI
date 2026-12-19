@@ -73,32 +73,20 @@ def test_concurrent_workers_persist_one_article_and_report_losers_as_skipped(
         assert sum(summary.processed for summary in summaries) == 1
 
         with factory() as session:
-            articles = session.scalars(
-                select(Article).where(Article.source_id == source_id)
-            ).all()
+            articles = session.scalars(select(Article).where(Article.source_id == source_id)).all()
             assert len(articles) == 1
             article = articles[0]
             assert article.url == final_url
 
             aliases = session.scalars(
-                select(ArticleUrlAlias).where(
-                    ArticleUrlAlias.requested_url == source_url
-                )
+                select(ArticleUrlAlias).where(ArticleUrlAlias.requested_url == source_url)
             ).all()
             assert len(aliases) == 1
             assert aliases[0].article_id == article.id
 
-        outcome_ids = {
-            outcome.article_id
-            for summary in summaries
-            for outcome in summary.outcomes
-        }
+        outcome_ids = {outcome.article_id for summary in summaries for outcome in summary.outcomes}
         assert outcome_ids == {articles[0].id}
-        assert all(
-            outcome.ok
-            for summary in summaries
-            for outcome in summary.outcomes
-        )
+        assert all(outcome.ok for summary in summaries for outcome in summary.outcomes)
     finally:
         if source_id is not None:
             with factory() as session:
