@@ -113,23 +113,24 @@ def test_article_requires_existing_source(session):
         session.commit()
 
 
-def test_deleting_source_cascades_to_articles(session):
+def test_deleting_source_with_articles_is_restricted(session):
     source = _make_source(session)
-    session.add(
-        Article(
-            source_id=source.id,
-            requested_url="https://example.com/news/cascade",
-            url="https://example.com/news/cascade",
-            extracted_text="Body.",
-        )
+    article = Article(
+        source_id=source.id,
+        requested_url="https://example.com/news/restricted",
+        url="https://example.com/news/restricted",
+        extracted_text="Body.",
     )
+    session.add(article)
     session.commit()
 
     session.delete(source)
-    session.commit()
+    with pytest.raises(IntegrityError):
+        session.commit()
 
-    assert session.scalars(select(Article)).all() == []
-    assert session.scalars(select(ArticleUrlAlias)).all() == []
+    session.rollback()
+    assert session.get(Source, source.id) is not None
+    assert session.get(Article, article.id) is not None
 
 
 def test_article_url_alias_persists_and_is_unique(session):
@@ -191,3 +192,29 @@ def test_article_title_is_truncated_to_column_limit(session):
     assert stored is not None
     assert len(stored.title) == 500
     assert stored.title == "X" * 500
+
+
+def test_article_content_hash_is_optional_but_must_be_sha256_length(session):
+    source = _make_source(session)
+    article = Article(
+        source_id=source.id,
+        requested_url="https://example.com/news/hash",
+        url="https://example.com/news/hash",
+        extracted_text="Body.",
+        content_hash="a" * 64,
+    )
+    session.add(article)
+    session.commit()
+
+    assert session.get(Article, article.id).content_hash == "a" * 64
+
+    invalid = Article(
+        source_id=source.id,
+        requested_url="https://example.com/news/invalid-hash",
+        url="https://example.com/news/invalid-hash",
+        extracted_text="Body.",
+        content_hash="short",
+    )
+    session.add(invalid)
+    with pytest.raises(IntegrityError):
+        session.commit()
