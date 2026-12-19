@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Protocol
@@ -30,6 +31,10 @@ from metal_intelligence.models import (
 from metal_intelligence.services.feeds import FeedPollError, poll_feed_source
 
 logger = logging.getLogger(__name__)
+
+
+class LeaseLostError(RuntimeError):
+    """مالک Lease این attempt نیست و نباید اثر جانبی جدید ثبت کند."""
 
 
 class FetchFunction(Protocol):
@@ -110,6 +115,7 @@ def _recover_duplicate_after_insert_race(
     *,
     source_url: str,
     final_url: str,
+    before_commit: Callable[[], None] | None = None,
 ) -> Article | None:
     """پس از برخورد یکتایی URL، مقالهٔ برندهٔ تراکنش رقیب را بازیابی می‌کند.
 
@@ -133,6 +139,8 @@ def _recover_duplicate_after_insert_race(
 
     session.add(ArticleUrlAlias(article_id=winner.id, requested_url=source_url))
     try:
+        if before_commit is not None:
+            before_commit()
         session.commit()
     except IntegrityError as alias_error:
         # فقط تعارض قید یکتای alias از رقابت طبیعی Workerها ناشی می‌شود.
@@ -154,19 +162,32 @@ def run_once(
     *,
     fetch: FetchFunction = fetch_url,
     limit: int | None = None,
+    source_ids: Collection[uuid.UUID] | None = None,
+    before_commit: Callable[[Session], None] | None = None,
 ) -> WorkerRunSummary:
-    """یک دور کامل پردازش منابع فعال را انجام می‌دهد و خلاصه برمی‌گرداند."""
+    """منابع فعال را پردازش می‌کند؛ فیلتر و guard اختیاری برای صف پایدار است."""
     outcomes: list[SourceOutcome] = []
     extracted_count = 0
     failed_count = 0
     skipped_count = 0
     feeds_polled_count = 0
     feed_entries_new_count = 0
+    selected_source_ids = tuple(source_ids) if source_ids is not None else None
 
     with session_factory() as session:
-        query = (
-            select(Source).where(Source.enabled.is_(True)).order_by(Source.created_at, Source.id)
-        )
+
+        def guard_session() -> None:
+            if before_commit is not None:
+                before_commit(session)
+
+        def commit_source() -> None:
+            guard_session()
+            session.commit()
+
+        query = select(Source).where(Source.enabled.is_(True))
+        if selected_source_ids is not None:
+            query = query.where(Source.id.in_(selected_source_ids))
+        query = query.order_by(Source.created_at, Source.id)
         if limit is not None:
             if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
                 raise ValueError("limit must be a non-negative integer.")
@@ -191,6 +212,7 @@ def run_once(
                         source_id=source_id,
                         source_url=source_url,
                         fetch=fetch,
+                        before_commit=guard_session,
                     )
                     feeds_polled_count += 1
                     feed_entries_new_count += result.new_entries
@@ -266,7 +288,7 @@ def run_once(
                             )
                         )
                         try:
-                            session.commit()
+                            commit_source()
                         except IntegrityError:
                             # اجرای هم‌زمانِ دیگر alias را ثبت کرده است؛
                             # نتیجهٔ نهایی یکسان است و رکورد تکراری ساخته نمی‌شود.
@@ -302,7 +324,7 @@ def run_once(
                             requested_url=source_url,
                         )
                     )
-                    session.commit()
+                    commit_source()
                 except IntegrityError as exc:
                     # فقط نقض مشخص قید یکتای URL مقاله یک رقابت قابل‌بازیابی است؛
                     # خطاهای FK، CHECK، alias و سایر قیود باید شکست واقعی بمانند.
@@ -317,6 +339,7 @@ def run_once(
                         session,
                         source_url=source_url,
                         final_url=final_url,
+                        before_commit=guard_session,
                     )
                     if winner is None:
                         raise exc
@@ -357,7 +380,12 @@ def run_once(
                     "Source processing failed: source_id=%s error=%s", source_id, error_name
                 )
                 if source_kind == SOURCE_KIND_FEED:
-                    _record_feed_failure(session, source_id=source_id, error_name=error_name)
+                    _record_feed_failure(
+                        session,
+                        source_id=source_id,
+                        error_name=error_name,
+                        before_commit=guard_session,
+                    )
                 outcomes.append(
                     SourceOutcome(
                         source_id=source_id,
@@ -378,7 +406,13 @@ def run_once(
     )
 
 
-def _record_feed_failure(session: Session, *, source_id: uuid.UUID, error_name: str) -> None:
+def _record_feed_failure(
+    session: Session,
+    *,
+    source_id: uuid.UUID,
+    error_name: str,
+    before_commit: Callable[[], None] | None = None,
+) -> None:
     """شکست poll feed را در feed_state ثبت می‌کند.
 
     پس از rollback و در مسیر خطا فراخوانی می‌شود؛ اگر اتصال دیتابیس
@@ -400,6 +434,8 @@ def _record_feed_failure(session: Session, *, source_id: uuid.UUID, error_name: 
             state.last_fetched_at = now
             state.last_status = f"failed:{error_name}"[:100]
             state.last_error = error_name[:100]
+        if before_commit is not None:
+            before_commit()
         session.commit()
     except SQLAlchemyError:
         session.rollback()

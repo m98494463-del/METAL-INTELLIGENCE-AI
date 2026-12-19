@@ -59,6 +59,7 @@ cp .env.example .env
 | تست‌ها | uv run --locked pytest -q |
 | اجرای یک دور Worker | uv run --locked python -m metal_intelligence worker-once |
 | اجرای Worker با سقف منابع | uv run --locked python -m metal_intelligence worker-once --limit 10 |
+| اجرای یک چرخهٔ صف پایدار | uv run --locked python -m metal_intelligence worker --max-jobs 20 |
 | ثبت یا فعال‌سازی بازبین | uv run --locked python -m metal_intelligence reviewer-register --issuer <issuer> --subject <subject> --display-name <name> |
 | ثبت تصمیم بازبینی | uv run --locked python -m metal_intelligence review --article-id <uuid> --issuer <issuer> --subject <subject> --decision approve --legal-basis licensed |
 | رد مقاله (note اجباری) | uv run --locked python -m metal_intelligence review --article-id <uuid> --issuer <issuer> --subject <subject> --decision reject --note <دلیل> |
@@ -91,6 +92,28 @@ Worker منابع فعال را دریافت و مقاله را در جدول `a
 - **تاریخ انتشار فقط از `published`/`pubDate` می‌آید:** `updated` یا `dc:date` به‌عنوان `published_at` جایگزین نمی‌شوند؛ در نبود published معتبر، مقدار `None` ذخیره می‌شود.
 - **لینک‌های مخرب** (اعتبارنامه در URL، scheme غیر HTTP، IP خصوصی/loopback/link-local از جمله metadata) لینک‌شان حذف می‌شود و هرگز materialize نمی‌شوند؛ نام‌های DNS در زمان دریافت با پینینگ IP توسط fetcher امن بررسی می‌شوند.
 - آخرین وضعیت هر feed در `feed_states.last_status` است: `fetched`، `not_modified` یا `failed:<نام خطا>`.
+
+## صف پایدار Source
+
+فرمان `worker` یک چرخهٔ PostgreSQL را اجرا می‌کند: منابع فعال در هر schedule slot در جدول `ingestion_jobs` ثبت می‌شوند، سپس Jobهای آماده با `FOR UPDATE SKIP LOCKED` claim می‌شوند. هر Job فقط یک `Source` را پردازش می‌کند و از همان `worker.run_once` و `poll_feed_source` استفاده می‌کند؛ بنابراین Feed همچنان فقط لینک کشف می‌کند و محتوا‌ی آن مستقیم Article نمی‌شود.
+
+- `attempts` و `max_attempts` retry محدود را کنترل می‌کنند و backoff نمایی با `worker_retry_base_seconds` و `worker_retry_max_seconds` اعمال می‌شود.
+- `lease_expires_at` مالک اجرای Running را مشخص می‌کند. heartbeat با Session مستقل lease را تمدید می‌کند و قبل از هر commit، مالکیت attempt با `FOR UPDATE` در همان تراکنش Source بررسی می‌شود؛ Worker منقضی‌شده یا جایگزین‌شده نمی‌تواند مقاله یا وضعیت Feed را ذخیره کند.
+- lease منقضی‌شده با attempt باقی‌مانده توسط claim بعدی reclaim می‌شود. اگر تمام تلاش‌ها مصرف شده باشد، reaper آن را به `failed` با `WorkerLeaseExpired` نهایی می‌کند.
+- فقط نوع خطا در `last_error_type` ذخیره می‌شود؛ URL، DSN و متن exception در Job یا خروجی CLI ثبت نمی‌شوند. `worker-once` همچنان مسیر legacy بدون صف باقی می‌ماند.
+
+تنظیمات اختیاری صف:
+
+~~~dotenv
+METAL_AI_WORKER_POLL_INTERVAL_MINUTES=15
+METAL_AI_WORKER_MAX_ATTEMPTS=3
+METAL_AI_WORKER_JOB_LEASE_SECONDS=1800
+METAL_AI_WORKER_JOB_TIMEOUT_SECONDS=300
+METAL_AI_WORKER_RETRY_BASE_SECONDS=30
+METAL_AI_WORKER_RETRY_MAX_SECONDS=3600
+~~~
+
+Migration صف (`20261219_0005`) فرزند مستقیم Migration RSS/Atom (`20261218_0005`) است و زنجیرهٔ واحد می‌سازد. تغییرات retention و Content Hash مربوط به PR #9 در این مرحله منتقل نشده‌اند.
 
 ## مرحلهٔ ۴: بازبینی انسانی و WordPress Draft
 

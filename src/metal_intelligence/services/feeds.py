@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -115,6 +116,7 @@ def poll_feed_source(
     source_id: uuid.UUID,
     source_url: str,
     fetch,
+    before_commit: Callable[[], None] | None = None,
 ) -> FeedPollResult:
     """یک feed را با Conditional GET دریافت و آیتم‌های آن را ثبت می‌کند.
 
@@ -150,6 +152,8 @@ def poll_feed_source(
             state.last_fetched_at = now
             state.last_status = _STATUS_NOT_MODIFIED
             state.last_error = None
+            if before_commit is not None:
+                before_commit()
             session.commit()
             return FeedPollResult(not_modified=True, new_entries=0, total_entries=0)
         if not 200 <= status_code < 300:
@@ -182,6 +186,8 @@ def poll_feed_source(
                 state.last_success_at = now
                 state.last_status = _STATUS_FETCHED
                 state.last_error = None
+                if before_commit is not None:
+                    before_commit()
                 session.commit()
                 return FeedPollResult(
                     not_modified=False,
