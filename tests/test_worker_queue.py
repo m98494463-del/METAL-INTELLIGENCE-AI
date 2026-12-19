@@ -11,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 
 from metal_intelligence.db.base import Base
 from metal_intelligence.fetching import FetchResponse
-from metal_intelligence.models import Article, IngestionJob, Source
+from metal_intelligence.models import Article, ArticleUrlAlias, IngestionJob, Source
 from metal_intelligence.worker_queue import (
     _claim_next_job,
     reap_expired_jobs,
@@ -391,3 +391,44 @@ def test_worker_stale_attempt_cannot_persist_article_after_reclaim():
             assert session.scalar(select(Article)) is None
     finally:
         engine.dispose()
+
+def test_article_skip_does_not_hide_conflicting_requested_url_and_alias():
+    from metal_intelligence.worker_queue import _article_is_extracted
+
+    engine, factory = _session_factory()
+    requested_url = "https://news.example/ambiguous-entry"
+    try:
+        with factory() as session:
+            source = Source(name="Identity conflict", url=FEED_URL)
+            session.add(source)
+            session.flush()
+            requested_match = Article(
+                source_id=source.id,
+                requested_url=requested_url,
+                url="https://news.example/final-a",
+                extracted_text="A" * 150,
+                status="extracted",
+            )
+            alias_target = Article(
+                source_id=source.id,
+                requested_url="https://news.example/original-b",
+                url="https://news.example/final-b",
+                extracted_text="B" * 150,
+                status="extracted",
+            )
+            session.add_all([requested_match, alias_target])
+            session.flush()
+            session.add(
+                ArticleUrlAlias(
+                    article_id=alias_target.id,
+                    requested_url=requested_url,
+                )
+            )
+            session.commit()
+
+        # دو Article متفاوت به یک URL ورودی اشاره می‌کنند؛ early-skip باید
+        # اجازه دهد مرحلهٔ persist تعارض هویت را تشخیص دهد.
+        assert _article_is_extracted(factory, requested_url) is False
+    finally:
+        engine.dispose()
+
