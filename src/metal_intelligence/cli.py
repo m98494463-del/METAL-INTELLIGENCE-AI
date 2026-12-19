@@ -13,6 +13,7 @@ import uuid
 
 from sqlalchemy import text
 
+from metal_intelligence.config import get_settings
 from metal_intelligence.db.session import create_database_engine, create_session_factory
 from metal_intelligence.worker import run_once
 
@@ -23,7 +24,18 @@ def _build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("db-check", help="بررسی اتصال PostgreSQL و UTF8 بودن server_encoding")
 
-    worker_parser = subparsers.add_parser("worker-once", help="یک دور پردازش منابع فعال")
+    queue_worker_parser = subparsers.add_parser(
+        "worker",
+        help="enqueue و پردازش Jobهای پایدار RSS/Atom و HTML",
+    )
+    queue_worker_parser.add_argument(
+        "--max-jobs",
+        type=int,
+        default=None,
+        help="سقف تعداد Jobهای پردازش‌شده در این چرخه",
+    )
+
+    worker_parser = subparsers.add_parser("worker-once", help="اجرای legacy بدون صف پایدار")
     worker_parser.add_argument(
         "--limit",
         type=int,
@@ -126,8 +138,46 @@ def _cmd_worker_once(limit: int | None) -> int:
     )
     for outcome in summary.outcomes:
         if not outcome.ok:
-            print(f"  FAILED {outcome.source_url} ({outcome.error})", file=sys.stderr)
+            # URL منبع ممکن است query حاوی token داشته باشد؛ آن را در stdout/stderr چاپ نکن.
+            print(f"  FAILED source_id={outcome.source_id} error={outcome.error}", file=sys.stderr)
     return 0
+
+
+def _cmd_worker(max_jobs: int | None) -> int:
+    """یک چرخه از صف PostgreSQL را با حدود پیکربندی‌شده اجرا می‌کند."""
+    from metal_intelligence.worker_queue import run_worker_cycle
+
+    engine = None
+    try:
+        settings = get_settings()
+        engine = create_database_engine(settings)
+        result = run_worker_cycle(
+            create_session_factory(engine),
+            poll_interval_minutes=settings.worker_poll_interval_minutes,
+            max_attempts=settings.worker_max_attempts,
+            lease_seconds=settings.worker_job_lease_seconds,
+            job_timeout_seconds=settings.worker_job_timeout_seconds,
+            retry_base_seconds=settings.worker_retry_base_seconds,
+            retry_max_seconds=settings.worker_retry_max_seconds,
+            max_jobs=max_jobs,
+        )
+    except Exception as exc:
+        # رشتهٔ URL/DSN یا متن response در خروجی ثبت نمی‌شود.
+        print(f"Worker cycle failed ({type(exc).__name__}).", file=sys.stderr)
+        return 1
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+    print(
+        "Worker cycle: "
+        f"enqueued={result.enqueued} "
+        f"succeeded={result.succeeded} "
+        f"retried={result.retried} "
+        f"failed={result.failed} "
+        f"lease_lost={result.lease_lost}"
+    )
+    return 1 if result.failed else 0
 
 
 def _cmd_reviewer_register(issuer: str, subject: str, display_name: str) -> int:
@@ -263,6 +313,8 @@ def main() -> int:
 
     if args.command == "db-check":
         return _cmd_db_check()
+    if args.command == "worker":
+        return _cmd_worker(args.max_jobs)
     if args.command == "worker-once":
         return _cmd_worker_once(args.limit)
     if args.command == "reviewer-register":
