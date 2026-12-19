@@ -14,11 +14,10 @@ import pytest
 from sqlalchemy import delete, inspect, select
 from sqlalchemy.orm import sessionmaker
 
-from metal_intelligence.db.base import Base
 from metal_intelligence.models import IngestionJob, Source
 from metal_intelligence.worker_queue import (
-    _LeaseHeartbeat,
     _claim_next_job,
+    _LeaseHeartbeat,
     enqueue_enabled_sources,
     reap_expired_jobs,
 )
