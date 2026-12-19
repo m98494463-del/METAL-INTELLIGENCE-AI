@@ -437,11 +437,13 @@ def extract_html(
         raise HTMLExtractionError("No article content was found in the HTML response")
 
     extracted_text = str(getattr(document, "text", None) or "")
-    extracted_text = "\\n\\n".join(
-        paragraph.strip()
-        for paragraph in re.split(r"\\n\\s*\\n", extracted_text.replace("\\r\\n", "\\n").replace("\\r", "\\n"))
+    normalized_text = extracted_text.replace("\r\n", "\n").replace("\r", "\n")
+    paragraphs = [
+        re.sub(r"\s+", " ", paragraph).strip()
+        for paragraph in re.split(r"\n\s*\n", normalized_text)
         if paragraph.strip()
-    )
+    ]
+    extracted_text = "\n\n".join(paragraphs)
     if len(extracted_text) < min_content_chars:
         raise HTMLExtractionError("Extracted article text is shorter than the minimum length")
 
