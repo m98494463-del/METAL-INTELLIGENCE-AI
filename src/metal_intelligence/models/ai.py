@@ -143,6 +143,7 @@ class AiUsageEvent(Base):
     __table_args__ = (
         Index("ix_ai_usage_events_run_created", "run_id", "created_at"),
         Index("ix_ai_usage_events_status_lease", "status", "lease_expires_at"),
+        Index("ix_ai_usage_events_created", "created_at"),
         CheckConstraint(
             "status IN ('reserved', 'completed', 'uncertain')",
             name="ai_usage_status_valid",
