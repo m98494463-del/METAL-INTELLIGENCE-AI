@@ -68,6 +68,16 @@ class FakeFeedResponse:
     headers: dict[str, str] = field(default_factory=dict)
     body: bytes = b""
 
+    def __post_init__(self):
+        if self.status_code == 200 and not any(
+            key.lower() == "content-type" for key in self.headers
+        ):
+            object.__setattr__(
+                self,
+                "headers",
+                {"content-type": "application/rss+xml", **self.headers},
+            )
+
 
 class FakeFeedFetcher:
     """fetch جعلی با حافظهٔ درخواست‌ها برای بررسی هدرهای شرطی."""
