@@ -17,10 +17,10 @@ from metal_intelligence.ai.provider import (
     AiAnalysisResult,
     AiProviderError,
     AiTokenUsage,
-    RelationResults,
     ArticleContext,
     RelationContext,
     RelationDecision,
+    RelationResults,
     validate_analysis_result,
     validate_relation_decisions,
 )
@@ -277,7 +277,8 @@ class OpenAICompatibleProvider:
                     reason=reason,
                 )
             )
-        return RelationResults(validate_relation_decisions(decisions, article, candidates), usage=usage)
+        validated = validate_relation_decisions(decisions, article, candidates)
+        return RelationResults(validated, usage=usage)
 
 
 __all__ = ["OpenAICompatibleProvider"]
