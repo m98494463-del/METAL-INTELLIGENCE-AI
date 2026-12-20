@@ -366,7 +366,7 @@ def test_worker_rejects_non_html_response(session_factory):
 
     assert summary.extracted == 0
     assert summary.failed == 1
-    assert summary.outcomes[0].error == "UnsupportedContentTypeError"
+    assert summary.outcomes[0].error == "UnsupportedResponseMediaTypeError"
 
     with session_factory() as session:
         assert session.scalars(select(Article)).all() == []
