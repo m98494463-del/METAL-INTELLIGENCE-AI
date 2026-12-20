@@ -835,8 +835,7 @@ def test_external_relation_candidates_keep_excerpt_rights_and_hide_original_titl
             "Copper supply and demand are changing across markets.",
         )
         candidate_text = (
-            "PRIVATE_LEAD. APPROVED_CANDIDATE_EXCERPT Copper smelter output declined. "
-            "PRIVATE_TAIL."
+            "PRIVATE_LEAD. APPROVED_CANDIDATE_EXCERPT Copper smelter output declined. PRIVATE_TAIL."
         )
         candidate = _add_article(
             factory,
