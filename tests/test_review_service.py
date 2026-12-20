@@ -109,7 +109,6 @@ def test_unregistered_or_inactive_identity_cannot_review(session_factory):
         assert session.scalars(select(ArticleReviewEvent)).all() == []
 
 
-
 def test_inactive_reviewer_cannot_review(session_factory):
     article_id, reviewer_id = create_article_and_reviewer(session_factory)
     with session_factory() as session:
@@ -374,7 +373,6 @@ def test_deleting_article_with_review_history_is_restricted(session_factory):
         assert len(events) == 1
 
 
-
 def test_unverified_identity_is_rejected_without_explicit_operator_mode(session_factory):
     article_id, _ = create_article_and_reviewer(session_factory)
     with pytest.raises(UnknownReviewerError, match="cryptographically verified"):
@@ -387,7 +385,6 @@ def test_unverified_identity_is_rejected_without_explicit_operator_mode(session_
             decision="approved",
             legal_basis="licensed",
         )
-
 
 
 def test_verified_identity_cannot_be_asserted_by_raw_boolean():
