@@ -115,7 +115,8 @@ def create_wordpress_draft(
                     get_approved_excerpt(article)
                 except ApprovedExcerptError as exc:
                     raise ExcerptPublicationBlockedError(
-                        "A current reviewer-approved excerpt is required for excerpt-only publication."
+                        "A current reviewer-approved excerpt is required "
+                        "for excerpt-only publication."
                     ) from exc
 
             publication = session.scalar(
