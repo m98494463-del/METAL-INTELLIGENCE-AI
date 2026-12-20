@@ -137,6 +137,10 @@ def test_openai_compatible_ai_requires_secret_and_https():
         ai_api_key=SecretStr("provider-secret"),
         ai_model="gpt-4.1-mini",
         ai_base_url="https://gateway.example.test/v1/",
+        ai_input_price_per_million_usd=0.15,
+        ai_output_price_per_million_usd=0.60,
+        ai_per_run_spend_limit_usd=2.0,
+        ai_rolling_spend_limit_usd=25.0,
     )
     assert configured.ai_base_url == "https://gateway.example.test/v1"
     assert "provider-secret" not in repr(configured)
