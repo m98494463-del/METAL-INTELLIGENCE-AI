@@ -191,7 +191,10 @@ class MockAiProvider:
                     relation_type="related",
                     confidence=min(0.9, 0.4 + 0.1 * len(shared)),
                     reason=(
-                        None if article.rights_scope == "excerpt_only" else "mock-shared-keywords"
+                        None
+                        if article.rights_scope == "excerpt_only"
+                        or candidate.rights_scope == "excerpt_only"
+                        else "mock-shared-keywords"
                     ),
                 )
             )
