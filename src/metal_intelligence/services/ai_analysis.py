@@ -248,9 +248,9 @@ def _candidate_contexts(
             )
         except ApprovedExcerptError:
             continue
-        title = "" if excerpt_only else (row.title or "")[:_MAX_CANDIDATE_TITLE_CHARS]
+        title = None if excerpt_only else (row.title or "")[:_MAX_CANDIDATE_TITLE_CHARS]
         excerpt = _excerpt(source_text, min(_MAX_CANDIDATE_EXCERPT_CHARS, max_context_chars // 4))
-        overlap = len(source_terms.intersection(_relation_terms(f"{title} {excerpt}")))
+        overlap = len(source_terms.intersection(_relation_terms(f"{title or ''} {excerpt}")))
         if overlap:
             ranked.append(
                 (
