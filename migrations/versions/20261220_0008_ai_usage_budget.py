@@ -20,13 +20,11 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("provider_name", name=op.f("pk_ai_provider_controls")),
     )
-    op.bulk_insert(
-        sa.table(
-            "ai_provider_controls",
-            sa.column("provider_name", sa.String(length=50)),
-            sa.column("updated_at", sa.DateTime(timezone=True)),
-        ),
-        [{"provider_name": "openai-compatible", "updated_at": sa.func.now()}],
+    op.execute(
+        sa.text(
+            "INSERT INTO ai_provider_controls (provider_name, updated_at) "
+            "VALUES ('openai-compatible', CURRENT_TIMESTAMP)"
+        )
     )
 
     op.create_table(
