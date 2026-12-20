@@ -249,5 +249,3 @@ def test_oidc_verifies_real_rs256_signature_and_rejects_tampering(monkeypatch):
     tampered_token = f"{original_header}.{tampered_payload}.{original_signature}"
     with pytest.raises(OIDCVerificationError, match="InvalidTokenSignature"):
         verifier.verify(tampered_token)
-
-
