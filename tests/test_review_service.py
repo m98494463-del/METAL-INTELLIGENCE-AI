@@ -69,6 +69,7 @@ def test_verified_reviewer_approval_updates_article_and_audit(session_factory):
         decision="approved",
         note="Source and summary checked.",
         legal_basis="licensed",
+        allow_operator_identity=True,
     )
 
     assert result.article_id == article_id
@@ -167,6 +168,7 @@ def test_review_decision_is_final_and_cannot_be_overwritten(session_factory):
         identity=identity,
         decision="approved",
         legal_basis="licensed",
+        allow_operator_identity=True,
     )
 
     with pytest.raises(ArticleAlreadyReviewedError):
@@ -225,6 +227,7 @@ def test_approval_records_legal_basis_in_article_and_audit(session_factory):
         ),
         decision="approved",
         legal_basis="fair_use",
+        allow_operator_identity=True,
     )
 
     assert result.legal_basis == "fair_use"
@@ -248,6 +251,7 @@ def test_rejection_never_stores_a_legal_basis(session_factory):
         decision="rejected",
         note="Unauthorized reproduction.",
         legal_basis="licensed",
+        allow_operator_identity=True,
     )
 
     assert result.legal_basis is None
@@ -319,6 +323,7 @@ def test_deleting_article_with_review_history_is_restricted(session_factory):
         decision="rejected",
         note="Not publishable.",
         legal_basis=None,
+        allow_operator_identity=True,
     )
 
     with session_factory() as session:
