@@ -93,7 +93,7 @@ def test_unregistered_or_inactive_identity_cannot_review(session_factory):
     article_id, _ = create_article_and_reviewer(session_factory)
 
     with pytest.raises(UnknownReviewerError):
-        decide_article_review(
+decide_article_review(
             session_factory,
             article_id=article_id,
             identity=VerifiedReviewerIdentity(
@@ -101,6 +101,7 @@ def test_unregistered_or_inactive_identity_cannot_review(session_factory):
             ),
             decision="approved",
             legal_basis="licensed",
+            allow_operator_identity=True,
         )
 
     with session_factory() as session:
@@ -112,13 +113,14 @@ def test_rejection_requires_a_reason(session_factory):
     article_id, _ = create_article_and_reviewer(session_factory)
 
     with pytest.raises(ValueError, match="requires a review note"):
-        decide_article_review(
+decide_article_review(
             session_factory,
             article_id=article_id,
             identity=VerifiedReviewerIdentity(
                 issuer="https://identity.example.test", subject="user-123"
             ),
             decision="rejected",
+            allow_operator_identity=True,
         )
 
 
@@ -144,7 +146,7 @@ def test_articles_without_extracted_text_cannot_be_reviewed(session_factory):
         article_id = article.id
 
     with pytest.raises(ArticleNotReviewableError, match="without extracted text"):
-        decide_article_review(
+decide_article_review(
             session_factory,
             article_id=article_id,
             identity=VerifiedReviewerIdentity(
@@ -152,6 +154,7 @@ def test_articles_without_extracted_text_cannot_be_reviewed(session_factory):
             ),
             decision="approved",
             legal_basis="licensed",
+            allow_operator_identity=True,
         )
 
     with session_factory() as session:
@@ -172,12 +175,13 @@ def test_review_decision_is_final_and_cannot_be_overwritten(session_factory):
     )
 
     with pytest.raises(ArticleAlreadyReviewedError):
-        decide_article_review(
+decide_article_review(
             session_factory,
             article_id=article_id,
             identity=identity,
             decision="rejected",
             note="Changed my mind.",
+            allow_operator_identity=True,
         )
 
     with session_factory() as session:
@@ -188,13 +192,14 @@ def test_approval_requires_a_legal_basis(session_factory):
     article_id, _ = create_article_and_reviewer(session_factory)
 
     with pytest.raises(ValueError, match="requires a legal basis"):
-        decide_article_review(
+decide_article_review(
             session_factory,
             article_id=article_id,
             identity=VerifiedReviewerIdentity(
                 issuer="https://identity.example.test", subject="user-123"
             ),
             decision="approved",
+            allow_operator_identity=True,
         )
 
     with session_factory() as session:
@@ -205,7 +210,7 @@ def test_approval_rejects_unknown_legal_basis(session_factory):
     article_id, _ = create_article_and_reviewer(session_factory)
 
     with pytest.raises(ValueError, match="legal basis must be one of"):
-        decide_article_review(
+decide_article_review(
             session_factory,
             article_id=article_id,
             identity=VerifiedReviewerIdentity(
@@ -213,6 +218,7 @@ def test_approval_rejects_unknown_legal_basis(session_factory):
             ),
             decision="approved",
             legal_basis="because_i_said_so",
+            allow_operator_identity=True,
         )
 
 
