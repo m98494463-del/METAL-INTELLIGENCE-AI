@@ -244,6 +244,7 @@ class OpenAICompatibleProvider:
                     "article_id": str(article.article_id),
                     "title": article.title,
                     "excerpt": article.excerpt,
+                    "rights_scope": article.rights_scope,
                 },
                 "candidates": [
                     {
