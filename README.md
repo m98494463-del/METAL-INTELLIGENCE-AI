@@ -116,6 +116,21 @@ METAL_AI_WORKER_RETRY_MAX_SECONDS=3600
 
 Migration صف (`20261219_0005`) فرزند مستقیم Migration RSS/Atom (`20261218_0005`) است و زنجیرهٔ واحد می‌سازد. تغییرات retention و Content Hash مربوط به PR #9 در این مرحله منتقل نشده‌اند.
 
+## مرحلهٔ ۳: مغز هوش مصنوعی (provider-neutral + mock)
+
+لایهٔ `ai.provider` یک contract مستقل از provider برای خلاصه‌سازی، ترجمه، استخراج اطلاعات ساخت‌یافته و تشخیص رابطه بین مقالات تعریف می‌کند. در این مرحله فقط `MockAiProvider` فعال است و هیچ درخواست API خارجی ارسال نمی‌شود. `summary` خروجی Mock با `[mock]` و فیلدهای ترجمه با `[mock-fa]` علامت‌گذاری شده‌اند؛ هیچ‌کدام ترجمهٔ واقعی یا درک معنایی مدل محسوب نمی‌شوند.
+
+تحلیل هر مقاله در جدول `article_analyses` و روابط canonical در `article_relations` ذخیره می‌شود؛ اطلاعات استخراج‌شده در `extracted_data` JSON است. hash ورودی شامل مقاله، candidates و provider/model است، بنابراین تغییر محتوا یا اضافه‌شدن candidate باعث بازتحلیل می‌شود. تکرار همان ورودی provider را صدا نمی‌زند و خطای provider نتیجهٔ موفق قبلی را overwrite نمی‌کند. روابط به‌صورت canonical و یکتا با `source_article_id` (صاحب تصمیم) ذخیره می‌شوند؛ بازتحلیل یک مقاله فقط تصمیم‌های همان صاحب را جایگزین می‌کند. candidate window شامل newest ۱۰۰ مقالهٔ extracted است.
+
+فرمان‌های اپراتوری:
+
+~~~bash
+uv run --locked python -m metal_intelligence ai-analyze --article-id <uuid>
+uv run --locked python -m metal_intelligence ai-analyze --limit 20
+~~~
+
+تنظیمات اختیاری `METAL_AI_AI_PROVIDER=mock` و `METAL_AI_AI_MODEL=mock-v1` است. تحلیل derived-data هیچ‌یک از `Article.review_status`، تصمیم بازبینی، Audit یا عملیات WordPress را تغییر نمی‌دهد و ایجاد Draft یا انتشار عمومی خودکار را فعال نمی‌کند. Migration `20261220_0006` فرزند `20261219_0005` است.
+
 ## مرحلهٔ ۴: بازبینی انسانی و WordPress Draft
 
 وضعیت بازبینی مستقل از وضعیت استخراج مقاله است. `review_status` فقط یکی از `pending`، `approved` یا `rejected` است. برای هر تصمیم، هویت بازبین از ترکیب `issuer` و `subject` یک ارائه‌دهندهٔ هویت معتبر در جدول `reviewers` resolve می‌شود و رویداد آن در `article_review_events` ثبت می‌گردد.
