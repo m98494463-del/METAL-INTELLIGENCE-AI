@@ -1,5 +1,6 @@
 """آزمون سرویس poll feed: idempotency، Conditional GET و materialize امن."""
 
+from metal_intelligence.fetching.http import UnsupportedResponseMediaTypeError
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 
@@ -793,11 +794,11 @@ def test_poll_rejects_non_xml_content_type(session_factory, feed_source):
     )
 
     with session_factory() as session:
-        with pytest.raises(Exception) as error:
+        with pytest.raises(UnsupportedResponseMediaTypeError) as error:
             poll_feed_source(
                 session,
                 source_id=feed_source,
                 source_url=FEED_URL,
                 fetch=fetcher,
             )
-    assert type(error.value).__name__ == "UnsupportedResponseMediaTypeError"
+    assert error.type is UnsupportedResponseMediaTypeError
