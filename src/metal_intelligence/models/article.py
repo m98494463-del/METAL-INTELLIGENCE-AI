@@ -8,6 +8,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     Uuid,
@@ -28,6 +29,18 @@ REVIEW_STATUSES = ("pending", "approved", "rejected")
 LEGAL_BASES = ("licensed", "permission", "fair_use", "public_domain", "excerpt_only")
 _LEGAL_BASIS_SQL = ", ".join(f"'{basis}'" for basis in LEGAL_BASES)
 # تأیید بدون مبنای حقوقی معتبر مجاز نیست: بازبینی باید محتوایی «و» حقوقی باشد.
+_EXCERPT_ATTRIBUTION_CHECK = (
+    "(approved_excerpt IS NULL AND excerpt_source_url IS NULL "
+    "AND excerpt_start_offset IS NULL AND excerpt_end_offset IS NULL "
+    "AND excerpt_reviewed_by IS NULL AND excerpt_reviewed_at IS NULL "
+    "AND excerpt_source_hash IS NULL) OR "
+    "(approved_excerpt IS NOT NULL AND length(trim(approved_excerpt)) > 0 "
+    "AND excerpt_source_url IS NOT NULL AND excerpt_start_offset IS NOT NULL "
+    "AND excerpt_end_offset IS NOT NULL AND excerpt_start_offset >= 0 "
+    "AND excerpt_end_offset > excerpt_start_offset "
+    "AND excerpt_reviewed_by IS NOT NULL AND excerpt_reviewed_at IS NOT NULL "
+    "AND excerpt_source_hash IS NOT NULL)"
+)
 _REVIEW_ATTRIBUTION_CHECK = (
     "(review_status = 'pending' AND reviewed_by IS NULL AND reviewed_at IS NULL "
     "AND legal_basis IS NULL) OR "
@@ -63,6 +76,7 @@ class Article(Base):
             f"legal_basis IS NULL OR legal_basis IN ({_LEGAL_BASIS_SQL})",
             name="article_legal_basis",
         ),
+        CheckConstraint(_EXCERPT_ATTRIBUTION_CHECK, name="article_excerpt_attribution"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -86,6 +100,15 @@ class Article(Base):
     reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
     legal_basis: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    approved_excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
+    excerpt_source_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    excerpt_start_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    excerpt_end_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    excerpt_reviewed_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("reviewers.id", ondelete="RESTRICT"), nullable=True
+    )
+    excerpt_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    excerpt_source_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     fetched_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
