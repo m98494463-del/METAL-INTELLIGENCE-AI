@@ -30,6 +30,7 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 _READ_CHUNK_SIZE = 64 * 1024
 _SECURITY_SENSITIVE_HEADERS = {
     "content-encoding",
+    "content-type",
     "content-length",
     "location",
     "transfer-encoding",
