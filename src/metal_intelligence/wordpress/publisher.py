@@ -69,7 +69,7 @@ def _render_safe_content(article: Article) -> str:
     paragraphs = [part.strip() for part in source_text.split("\n\n") if part.strip()]
     rendered = [f"<p>{html.escape(paragraph)}</p>" for paragraph in paragraphs]
     rendered.append(f"<p>Source: {html.escape(article.url)}</p>")
-    return "\\n".join(rendered)
+    return "\n".join(rendered)
 
 
 def _error_code(error: WordPressError) -> tuple[str, str]:
