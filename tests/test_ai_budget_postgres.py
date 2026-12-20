@@ -131,7 +131,6 @@ def test_parallel_reservations_cannot_cross_distributed_budget_limits(
         engine.dispose()
 
 
-
 def test_two_sequential_provider_calls_consume_one_concurrency_slot():
     engine, factory = _factory()
     provider = f"openai-budget-sequential-{uuid4().hex[:12]}"
