@@ -786,3 +786,39 @@ def test_ai_budget_reservations_enforce_distributed_requests_per_minute_limit():
             )
     finally:
         engine.dispose()
+
+
+
+def test_mock_provider_obeys_excerpt_only_scope(monkeypatch):
+    engine, factory = _factory()
+    try:
+        original = "PRIVATE_PREFIX. APPROVED_PASSAGE Copper demand is increasing. PRIVATE_SUFFIX."
+        article = _add_article(
+            factory,
+            "https://news.example/mock-excerpt",
+            "Original article title",
+            original,
+        )
+        _approve_article(factory, article.id, "excerpt_only", subject="mock-reviewer")
+        excerpt = "APPROVED_PASSAGE Copper demand is increasing."
+        start = original.index(excerpt)
+        identity = verified_reviewer_identity(
+            monkeypatch, subject="mock-reviewer", audience="metal-intelligence-test"
+        )
+        approve_article_excerpt(
+            factory,
+            article_id=article.id,
+            identity=identity,
+            excerpt=excerpt,
+            source_start=start,
+            source_end=start + len(excerpt),
+        )
+
+        analysis = analyze_article(factory, article.id, MockAiProvider())
+
+        assert analysis.summary == excerpt
+        assert analysis.translated_title is None
+        assert analysis.translated_text == excerpt
+        assert analysis.extracted_data == {}
+    finally:
+        engine.dispose()
