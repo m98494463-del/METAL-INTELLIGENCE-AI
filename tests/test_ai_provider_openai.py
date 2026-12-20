@@ -59,7 +59,7 @@ def test_analyze_sends_bounded_article_and_parses_structured_result(monkeypatch)
             }
         )
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("metal_intelligence.ai.openai_compatible._open_request", fake_urlopen)
     article = ArticleContext(uuid4(), "Copper", "article body", "https://example.test/a")
     result = _provider().analyze(article)
 
@@ -98,7 +98,7 @@ def test_find_relations_returns_contract_decisions(monkeypatch):
             }
         )
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("metal_intelligence.ai.openai_compatible._open_request", fake_urlopen)
     source = RelationContext(uuid4(), "Source", "excerpt")
     candidates = [RelationContext(target, "Target", "candidate excerpt")]
     decisions = _provider().find_relations(source, candidates)
@@ -135,7 +135,7 @@ def test_provider_errors_never_expose_response_body_or_api_key(monkeypatch):
             None,
         )
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("metal_intelligence.ai.openai_compatible._open_request", fake_urlopen)
     with pytest.raises(AiProviderError, match="ProviderHTTP401") as error:
         _provider().analyze(ArticleContext(uuid4(), None, "secret text", "https://x.test"))
     assert "test-secret" not in str(error.value)
@@ -146,8 +146,146 @@ def test_empty_relation_candidates_do_not_call_provider(monkeypatch):
     def fail(*_args, **_kwargs):
         raise AssertionError("network call should not occur")
 
-    monkeypatch.setattr("urllib.request.urlopen", fail)
-    assert _provider().find_relations(
-        RelationContext(uuid4(), None, ""),
-        [],
-    ) == ()
+    monkeypatch.setattr("metal_intelligence.ai.openai_compatible._open_request", fail)
+    assert (
+        _provider().find_relations(
+            RelationContext(uuid4(), None, ""),
+            [],
+        )
+        == ()
+    )
+
+
+def test_transport_disables_automatic_redirects(monkeypatch):
+    import urllib.request
+
+    from metal_intelligence.ai import openai_compatible as module
+
+    captured = {}
+
+    class _Opener:
+        def open(self, request, timeout):
+            return _Response({})
+
+    def fake_build_opener(*handlers):
+        captured["handlers"] = handlers
+        return _Opener()
+
+    monkeypatch.setattr(urllib.request, "build_opener", fake_build_opener)
+    response = module._open_request(
+        urllib.request.Request("https://api.example.test/v1/chat/completions"),
+        timeout=1,
+    )
+
+    assert response.payload == b"{}"
+    handler = next(
+        item for item in captured["handlers"] if isinstance(item, module._NoRedirectHandler)
+    )
+    assert (
+        handler.redirect_request(None, None, 302, "Found", {}, "https://other.example.test/collect")
+        is None
+    )
+
+
+def test_base_url_is_normalized_before_building_endpoint(monkeypatch):
+    captured = {}
+
+    def fake_urlopen(request, timeout):
+        captured["url"] = request.full_url
+        return _Response(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "summary": None,
+                                    "translated_title": None,
+                                    "translated_text": None,
+                                    "extracted_data": {},
+                                }
+                            )
+                        }
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr("metal_intelligence.ai.openai_compatible._open_request", fake_urlopen)
+    provider = OpenAICompatibleProvider(
+        api_key="secret",
+        base_url="  https://api.example.test/v1/  ",
+        model="model",
+    )
+    provider.analyze(ArticleContext(uuid4(), None, "body", "https://source.test/a"))
+
+    assert captured["url"] == "https://api.example.test/v1/chat/completions"
+
+
+def test_relation_target_must_be_one_of_the_supplied_candidates(monkeypatch):
+    candidate_id = uuid4()
+
+    def fake_urlopen(_request, timeout):
+        return _Response(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "relations": [
+                                        {
+                                            "target_id": str(uuid4()),
+                                            "relation_type": "related",
+                                            "confidence": 0.8,
+                                        }
+                                    ]
+                                }
+                            )
+                        }
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr("metal_intelligence.ai.openai_compatible._open_request", fake_urlopen)
+    with pytest.raises(AiProviderError, match="InvalidRelationTarget"):
+        _provider().find_relations(
+            RelationContext(uuid4(), "Source", "excerpt"),
+            [RelationContext(candidate_id, "Candidate", "excerpt")],
+        )
+
+
+@pytest.mark.parametrize("confidence", [float("nan"), 2])
+def test_relation_confidence_is_bounded_and_finite(monkeypatch, confidence):
+    candidate_id = uuid4()
+
+    def fake_urlopen(_request, timeout):
+        return _Response(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "relations": [
+                                        {
+                                            "target_id": str(candidate_id),
+                                            "relation_type": "related",
+                                            "confidence": confidence,
+                                        }
+                                    ]
+                                }
+                            )
+                        }
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr("metal_intelligence.ai.openai_compatible._open_request", fake_urlopen)
+    with pytest.raises(AiProviderError, match="InvalidRelationConfidence"):
+        _provider().find_relations(
+            RelationContext(uuid4(), "Source", "excerpt"),
+            [RelationContext(candidate_id, "Candidate", "excerpt")],
+        )
