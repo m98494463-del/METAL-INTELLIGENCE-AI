@@ -79,7 +79,8 @@ def _fetch_json(url: str, timeout: float, maximum: int) -> dict[str, Any]:
         url, headers={"Accept": "application/json"}, method="GET"
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        opener = urllib.request.build_opener(_NoRedirectHandler())
+        with opener.open(request, timeout=timeout) as response:
             if response.geturl().split(":", 1)[0].lower() != "https":
                 raise OIDCVerificationError("OIDCTransportRejected")
             raw = response.read(maximum + 1)
@@ -182,6 +183,17 @@ class OIDCVerifier:
             if not isinstance(jwks_uri, str):
                 raise OIDCVerificationError("InvalidOIDCMetadata")
             jwks_uri = _https_url(jwks_uri)
+            issuer_parts = urlsplit(self.issuer)
+            jwks_parts = urlsplit(jwks_uri)
+            issuer_port = issuer_parts.port or 443
+            jwks_port = jwks_parts.port or 443
+            if (
+                issuer_parts.hostname is None
+                or jwks_parts.hostname is None
+                or issuer_parts.hostname.lower() != jwks_parts.hostname.lower()
+                or issuer_port != jwks_port
+            ):
+                raise OIDCVerificationError("OIDCJWKSOriginMismatch")
             jwks = _fetch_json(jwks_uri, self.timeout_seconds, 256_000)
             rows = jwks.get("keys")
             if not isinstance(rows, list) or not rows or len(rows) > 100:
@@ -199,6 +211,8 @@ class OIDCVerifier:
                     and row.get("use", "sig") == "sig"
                     and row.get("alg", "RS256") == "RS256"
                 ):
+                    if kid in keys:
+                        raise OIDCVerificationError("DuplicateJWKSKeyId")
                     keys[kid] = row
             if not keys:
                 raise OIDCVerificationError("NoSupportedSigningKeys")
