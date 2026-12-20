@@ -103,7 +103,7 @@ _STOPWORDS = {
 
 
 def _keywords(text: str) -> list[str]:
-    words = re.findall(r"[\\w-]{4,}", text.lower(), flags=re.UNICODE)
+    words = re.findall(r"[\w-]{4,}", text.lower(), flags=re.UNICODE)
     return list(dict.fromkeys(word for word in words if word not in _STOPWORDS))
 
 
@@ -169,7 +169,7 @@ class MockAiProvider:
 def _validate_text(value: object, maximum: int) -> None:
     if value is None:
         return
-    if not isinstance(value, str) or len(value) > maximum or "\\x00" in value:
+    if not isinstance(value, str) or len(value) > maximum or "\x00" in value:
         raise AiProviderError("InvalidProviderField")
 
 
