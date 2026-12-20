@@ -6,8 +6,10 @@ from metal_intelligence.ai.provider import (
     AiProviderError,
     ArticleContext,
     MockAiProvider,
+    RelationContext,
     RelationDecision,
     validate_analysis_result,
+    validate_relation_decisions,
 )
 
 __all__ = [
@@ -16,6 +18,8 @@ __all__ = [
     "AiProviderError",
     "ArticleContext",
     "MockAiProvider",
+    "RelationContext",
     "RelationDecision",
     "validate_analysis_result",
+    "validate_relation_decisions",
 ]
