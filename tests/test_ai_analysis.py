@@ -29,7 +29,7 @@ from metal_intelligence.models import (
     Reviewer,
     Source,
 )
-from metal_intelligence.security.oidc import VerifiedOIDCClaims
+from oidc_test_helpers import verified_reviewer_identity
 from metal_intelligence.services.ai_analysis import (
     AiAnalysisError,
     analyze_article,
@@ -43,7 +43,6 @@ from metal_intelligence.services.ai_budget import (
     settle_ai_usage,
 )
 from metal_intelligence.services.reviews import (
-    VerifiedReviewerIdentity,
     approve_article_excerpt,
 )
 
@@ -581,7 +580,7 @@ def test_relation_candidates_are_ranked_by_keyword_overlap_not_recency_alone():
 
 
 
-def test_excerpt_only_external_ai_receives_only_reviewed_range_and_publishes_no_full_text():
+def test_excerpt_only_external_ai_receives_only_reviewed_range_and_publishes_no_full_text(monkeypatch):
     engine, factory = _factory()
     try:
         original = (
@@ -603,13 +602,8 @@ def test_excerpt_only_external_ai_receives_only_reviewed_range_and_publishes_no_
         # The approved range is exact source text; offsets exclude the boundary whitespace.
         source_start = original.index(excerpt)
         source_end = source_start + len(excerpt)
-        identity = VerifiedReviewerIdentity.from_verified_claims(
-            VerifiedOIDCClaims(
-                issuer="https://identity.example.test",
-                subject="reviewer-excerpt",
-                audience="metal-intelligence-test",
-                roles=("reviewer",),
-            )
+        identity = verified_reviewer_identity(
+            monkeypatch, subject="reviewer-excerpt", audience="metal-intelligence-test"
         )
         approval = approve_article_excerpt(
             factory,
