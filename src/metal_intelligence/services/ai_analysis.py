@@ -171,7 +171,9 @@ def _input_hash(article: Article, provider: AiProvider) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _analysis_context(article: Article, *, max_text_chars: int = _MAX_ARTICLE_ANALYSIS_CHARS) -> ArticleContext:
+def _analysis_context(
+    article: Article, *, max_text_chars: int = _MAX_ARTICLE_ANALYSIS_CHARS
+) -> ArticleContext:
     """Build only the legally authorized, bounded primary input."""
     excerpt_only = article.legal_basis == "excerpt_only"
     authorized_text = _authorized_article_text(article)
@@ -193,13 +195,17 @@ def _excerpt(text: str | None, maximum: int) -> str:
     return excerpt[:maximum]
 
 
-def _relation_context(article: Article, *, max_excerpt_chars: int = _MAX_SOURCE_RELATION_EXCERPT_CHARS) -> RelationContext:
+def _relation_context(
+    article: Article, *, max_excerpt_chars: int = _MAX_SOURCE_RELATION_EXCERPT_CHARS
+) -> RelationContext:
     excerpt_only = article.legal_basis == "excerpt_only"
     authorized_text = _authorized_article_text(article)
     return RelationContext(
         article_id=article.id,
         title=None if excerpt_only else (article.title or "")[:_MAX_CANDIDATE_TITLE_CHARS],
-        excerpt=_excerpt(authorized_text, min(_MAX_SOURCE_RELATION_EXCERPT_CHARS, max_excerpt_chars)),
+        excerpt=_excerpt(
+            authorized_text, min(_MAX_SOURCE_RELATION_EXCERPT_CHARS, max_excerpt_chars)
+        ),
     )
 
 
@@ -368,7 +374,9 @@ def analyze_article(
             external_provider=external_provider,
             max_context_chars=relation_char_budget,
         )
-        excerpt_text = _authorized_article_text(article) if article.legal_basis == "excerpt_only" else None
+        excerpt_text = (
+            _authorized_article_text(article) if article.legal_basis == "excerpt_only" else None
+        )
         existing = session.get(ArticleAnalysis, article_id)
         if (
             existing is not None
@@ -553,7 +561,8 @@ def analyze_articles(
                     Article.review_status == "approved",
                     or_(
                         Article.legal_basis.in_(_EXTERNAL_AI_LEGAL_BASES),
-                        (Article.legal_basis == "excerpt_only") & Article.approved_excerpt.is_not(None),
+                        (Article.legal_basis == "excerpt_only")
+                        & Article.approved_excerpt.is_not(None),
                     ),
                 )
             article_ids: list[UUID] = []
