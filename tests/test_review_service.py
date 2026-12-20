@@ -93,7 +93,7 @@ def test_unregistered_or_inactive_identity_cannot_review(session_factory):
     article_id, _ = create_article_and_reviewer(session_factory)
 
     with pytest.raises(UnknownReviewerError):
-decide_article_review(
+        decide_article_review(
             session_factory,
             article_id=article_id,
             identity=VerifiedReviewerIdentity(
