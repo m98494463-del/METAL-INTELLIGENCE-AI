@@ -8,10 +8,10 @@ from sqlalchemy import create_engine, event, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
-from metal_intelligence.fetching.http import UnsupportedResponseMediaTypeError
 import metal_intelligence.services.feeds as feed_service
 from metal_intelligence.db.base import Base
 from metal_intelligence.feeds.parsing import FeedParseError
+from metal_intelligence.fetching.http import UnsupportedResponseMediaTypeError
 from metal_intelligence.models import Article, FeedEntry, FeedState, Source
 from metal_intelligence.services.feeds import FeedPollError, poll_feed_source
 
