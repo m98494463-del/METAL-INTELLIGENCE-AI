@@ -113,7 +113,7 @@ def test_rejection_requires_a_reason(session_factory):
     article_id, _ = create_article_and_reviewer(session_factory)
 
     with pytest.raises(ValueError, match="requires a review note"):
-decide_article_review(
+        decide_article_review(
             session_factory,
             article_id=article_id,
             identity=VerifiedReviewerIdentity(
