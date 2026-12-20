@@ -4,7 +4,7 @@ on:
   push:
     branches: ["main"]
   pull_request:
-    branches: ["main", "feat/rss-atom-ingestion"]
+    branches: ["main"]
 
 permissions:
   contents: read
