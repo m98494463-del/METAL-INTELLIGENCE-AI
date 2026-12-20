@@ -579,7 +579,6 @@ def test_relation_candidates_are_ranked_by_keyword_overlap_not_recency_alone():
         engine.dispose()
 
 
-
 def test_excerpt_only_external_ai_receives_only_reviewed_range_and_publishes_no_full_text(
     monkeypatch,
 ):
@@ -645,7 +644,6 @@ def test_excerpt_only_external_ai_receives_only_reviewed_range_and_publishes_no_
             assert excerpt_events[0].reviewer_id == stored.excerpt_reviewed_by
     finally:
         engine.dispose()
-
 
 
 def test_ai_budget_ledger_settles_actual_usage_and_preserves_redacted_telemetry():
@@ -720,9 +718,7 @@ def test_ai_budget_reservations_enforce_rate_and_concurrency_limits():
                 request_count=1,
                 policy=policy,
             )
-        mark_ai_usage_uncertain(
-            factory, reservation=first, error_code="simulated_timeout"
-        )
+        mark_ai_usage_uncertain(factory, reservation=first, error_code="simulated_timeout")
         with factory() as session:
             event = session.get(AiUsageEvent, first.event_id)
             assert event.status == "uncertain"
@@ -757,7 +753,6 @@ def test_ai_budget_fails_closed_when_maximum_reservation_exceeds_run_ceiling():
             assert session.scalars(select(AiUsageEvent)).all() == []
     finally:
         engine.dispose()
-
 
 
 def test_ai_budget_reservations_enforce_distributed_requests_per_minute_limit():
