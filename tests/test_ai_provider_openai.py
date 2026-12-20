@@ -13,7 +13,8 @@ from metal_intelligence.ai.provider import (
 
 class _Response:
     def __init__(self, payload):
-        payload.setdefault("usage", {"prompt_tokens": 12, "completion_tokens": 3})
+        if "choices" in payload:
+            payload.setdefault("usage", {"prompt_tokens": 12, "completion_tokens": 3})
         self.payload = json.dumps(payload).encode()
 
     def __enter__(self):
