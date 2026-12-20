@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import math
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
@@ -111,12 +112,17 @@ class Settings(BaseSettings):
             raise ValueError("ai_rolling_window_days must be between 1 and 365")
         if self.ai_provider == "openai-compatible":
             prices = (self.ai_input_price_per_million_usd, self.ai_output_price_per_million_usd)
-            if any(price is None or price <= 0 for price in prices):
+            if any(
+                price is None or not math.isfinite(price) or price <= 0
+                for price in prices
+            ):
                 raise ValueError("AI token pricing is required for external provider")
             if (
                 self.ai_per_run_spend_limit_usd is None
+                or not math.isfinite(self.ai_per_run_spend_limit_usd)
                 or self.ai_per_run_spend_limit_usd <= 0
                 or self.ai_rolling_spend_limit_usd is None
+                or not math.isfinite(self.ai_rolling_spend_limit_usd)
                 or self.ai_rolling_spend_limit_usd <= 0
             ):
                 raise ValueError("AI per-run and rolling spend ceilings are required")
