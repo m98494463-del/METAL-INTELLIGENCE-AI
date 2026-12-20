@@ -354,6 +354,26 @@ def test_provider_contract_rejects_malformed_relations_and_non_json_data():
         validate_analysis_result(non_json, article, [candidate])
 
 
+def test_batch_limit_and_provider_identity_are_validated():
+    engine, factory = _factory()
+    try:
+        for invalid_limit in (0, -1, 1001, True):
+            with pytest.raises(ValueError):
+                analyze_articles(factory, MockAiProvider(), limit=invalid_limit)
+
+        article = _add_article(factory, "https://news.example/a", "A", "Article text")
+
+        class InvalidProvider:
+            name = "invalid\nprovider"
+            model = "mock-v1"
+
+        with pytest.raises(AiAnalysisError) as error:
+            analyze_article(factory, article.id, InvalidProvider())
+        assert error.value.error_type == "InvalidProviderIdentity"
+    finally:
+        engine.dispose()
+
+
 def test_ai_migration_is_single_child_of_queue_revision():
     from alembic.config import Config
     from alembic.script import ScriptDirectory
