@@ -165,9 +165,7 @@ def test_two_sequential_provider_calls_consume_one_concurrency_slot():
                 extracted_text="A bounded test article.",
                 status="extracted",
             )
-            session.add_all(
-                [article, AiProviderControl(provider_name=provider)]
-            )
+            session.add_all([article, AiProviderControl(provider_name=provider)])
             session.commit()
             source_id = source.id
             article_id = article.id
