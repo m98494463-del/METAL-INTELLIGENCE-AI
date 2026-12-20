@@ -109,6 +109,30 @@ def test_unregistered_or_inactive_identity_cannot_review(session_factory):
         assert session.scalars(select(ArticleReviewEvent)).all() == []
 
 
+
+def test_inactive_reviewer_cannot_review(session_factory):
+    article_id, reviewer_id = create_article_and_reviewer(session_factory)
+    with session_factory() as session:
+        reviewer = session.get(Reviewer, reviewer_id)
+        reviewer.is_active = False
+        session.commit()
+
+    with pytest.raises(UnknownReviewerError):
+        decide_article_review(
+            session_factory,
+            article_id=article_id,
+            identity=VerifiedReviewerIdentity(
+                issuer="https://identity.example.test", subject="user-123"
+            ),
+            decision="approved",
+            legal_basis="licensed",
+            allow_operator_identity=True,
+        )
+
+    with session_factory() as session:
+        assert session.get(Article, article_id).review_status == "pending"
+        assert session.scalars(select(ArticleReviewEvent)).all() == []
+
 def test_rejection_requires_a_reason(session_factory):
     article_id, _ = create_article_and_reviewer(session_factory)
 
