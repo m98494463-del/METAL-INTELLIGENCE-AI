@@ -24,7 +24,6 @@ from metal_intelligence.ai.provider import (
     AiProviderError,
     ArticleContext,
     RelationContext,
-    RelationDecision,
     validate_analysis_result,
     validate_relation_decisions,
 )
