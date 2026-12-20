@@ -125,7 +125,6 @@ class ArticleRelation(Base):
     )
 
 
-
 class AiProviderControl(Base):
     """Database row lock serializing distributed request-budget reservations."""
 
