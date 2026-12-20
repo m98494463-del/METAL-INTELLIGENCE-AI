@@ -187,7 +187,8 @@ class OpenAICompatibleProvider:
                 "do not add outside context, infer missing facts, or reconstruct omitted passages. "
                 "Keep every generated text field and the serialized extracted_data no longer "
                 "than the supplied excerpt. Set translated_title to null."
-                if article.rights_scope == "excerpt_only" else ""
+                if article.rights_scope == "excerpt_only"
+                else ""
             ),
             {
                 "article_id": str(article.article_id),
