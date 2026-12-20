@@ -238,6 +238,8 @@ def _candidate_contexts(
         remaining -= len(candidate.title or "") + len(excerpt) + 16
     return candidates
 
+
+
 def _owned_relation_count(session: Session, article_id: UUID) -> int:
     return (
         session.scalar(
@@ -296,9 +298,7 @@ def analyze_article(
         input_hash = _input_hash(article, provider)
         context = _analysis_context(article)
         relation_context = _relation_context(article)
-        candidates = _candidate_contexts(
-            session, article, external_provider=external_provider
-        )
+        candidates = _candidate_contexts(session, article, external_provider=external_provider)
         existing = session.get(ArticleAnalysis, article_id)
         if (
             existing is not None
