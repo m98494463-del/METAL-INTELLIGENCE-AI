@@ -1,4 +1,5 @@
 """Keep an immutable audit trail for approved excerpt versions."""
+
 import sqlalchemy as sa
 from alembic import op
 
