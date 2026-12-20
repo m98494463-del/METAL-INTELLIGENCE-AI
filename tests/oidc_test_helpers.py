@@ -40,9 +40,11 @@ def verified_reviewer_identity(monkeypatch, *, subject: str, audience: str):
         "exp": now + 300,
         "roles": ["reviewer"],
     }
-    enc = lambda value: base64.urlsafe_b64encode(  # noqa: E731
-        json.dumps(value, separators=(",", ":")).encode()
-    ).decode().rstrip("=")
+    def enc(value):
+        return base64.urlsafe_b64encode(
+            json.dumps(value, separators=(",", ":")).encode()
+        ).decode().rstrip("=")
+
     token = f"{enc(header)}.{enc(claims)}.{enc('signature')}"
     verifier = OIDCVerifier(issuer=issuer, audience=audience)
     return VerifiedReviewerIdentity.from_verified_claims(verifier.verify(token))
