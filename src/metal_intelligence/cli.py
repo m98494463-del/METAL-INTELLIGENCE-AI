@@ -576,8 +576,7 @@ def _cmd_publish_draft(article_id: str) -> int:
         )
     except ExcerptPublicationBlockedError:
         print(
-            "Publish failed: legal basis 'excerpt_only' blocks full-text publication "
-            "until an approved-excerpt workflow exists.",
+            "Publish failed: a current reviewer-approved excerpt is required for excerpt-only publication.",
             file=sys.stderr,
         )
         return 1
