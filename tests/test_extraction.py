@@ -426,3 +426,16 @@ def test_time_outside_article_or_main_is_not_a_published_date():
     result = extract_article(document)
 
     assert result.published_at is None
+
+
+def test_article_time_beats_generic_meta_date():
+    document = (
+        b"<html><head><meta name='date' content='2020-01-02T03:04:05Z'></head>"
+        b"<body><article><p>Article body.</p>"
+        b"<time datetime='2026-10-11T12:13:14Z'>Published</time>"
+        b"</article></body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is not None
+    assert result.published_at.year == 2026
