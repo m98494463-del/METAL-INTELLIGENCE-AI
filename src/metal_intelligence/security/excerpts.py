@@ -1,4 +1,5 @@
 """Validation helpers for excerpt-only rights boundaries."""
+
 from __future__ import annotations
 
 import hashlib
