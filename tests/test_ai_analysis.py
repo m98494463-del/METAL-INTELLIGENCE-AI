@@ -371,11 +371,12 @@ def test_batch_reselects_article_when_owned_relations_are_missing():
             stored = session.get(ArticleAnalysis, first.id)
             assert stored is not None
             assert stored.relation_count == 1
-            assert session.scalar(
-                select(ArticleRelation.id).where(
-                    ArticleRelation.source_article_id == first.id
+            assert (
+                session.scalar(
+                    select(ArticleRelation.id).where(ArticleRelation.source_article_id == first.id)
                 )
-            ) is not None
+                is not None
+            )
     finally:
         engine.dispose()
 
