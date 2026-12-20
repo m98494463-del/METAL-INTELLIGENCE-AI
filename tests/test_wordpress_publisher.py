@@ -3,12 +3,12 @@
 from datetime import UTC, datetime
 
 import pytest
+from oidc_test_helpers import verified_reviewer_identity
 from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 
 from metal_intelligence.db.base import Base
 from metal_intelligence.models import Article, Reviewer, Source, WordPressPublication
-from oidc_test_helpers import verified_reviewer_identity
 from metal_intelligence.services.reviews import (
     approve_article_excerpt,
 )
