@@ -12,9 +12,9 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -28,6 +28,15 @@ from metal_intelligence.ai.provider import (
     validate_relation_decisions,
 )
 from metal_intelligence.models import Article, ArticleAnalysis, ArticleRelation
+from metal_intelligence.security.excerpts import ApprovedExcerptError, get_approved_excerpt
+from metal_intelligence.services.ai_budget import (
+    AiBudgetError,
+    AiBudgetPolicy,
+    AiUsageReservation,
+    mark_ai_usage_uncertain,
+    reserve_ai_usage,
+    settle_ai_usage,
+)
 
 _PROMPT_VERSION = "article-analysis-v2"
 _MAX_ARTICLE_ANALYSIS_CHARS = 32_000
@@ -99,12 +108,23 @@ def _provider_sends_data_externally(provider: AiProvider) -> bool:
     return value
 
 
+def _authorized_article_text(article: Article) -> str:
+    """Return only text covered by the article's current legal basis."""
+    if article.legal_basis == "excerpt_only":
+        try:
+            return get_approved_excerpt(article)
+        except ApprovedExcerptError as exc:
+            raise AiAnalysisError("ApprovedExcerptMissingOrStale") from exc
+    return article.extracted_text or ""
+
+
 def _require_external_ai_clearance(article: Article) -> None:
-    """Require human approval and an explicit full-text processing basis."""
+    """Require human approval and an explicit full-text or approved-excerpt basis."""
     if article.review_status != "approved":
         raise AiAnalysisError("ArticleNotApprovedForExternalAI")
     if article.legal_basis == "excerpt_only":
-        raise AiAnalysisError("ExcerptOnlyBlocksFullTextExternalAI")
+        _authorized_article_text(article)
+        return
     if article.legal_basis not in _EXTERNAL_AI_LEGAL_BASES:
         raise AiAnalysisError("ArticleMissingExternalAILegalBasis")
 
@@ -138,7 +158,9 @@ def _input_hash(article: Article, provider: AiProvider) -> str:
         "article": {
             "id": str(article.id),
             "title": article.title,
-            "text": article.extracted_text,
+            "text": _authorized_article_text(article),
+            "legal_basis": article.legal_basis,
+            "approved_excerpt_hash": article.excerpt_source_hash,
             "url": article.url,
         },
         "provider": name,
@@ -149,13 +171,16 @@ def _input_hash(article: Article, provider: AiProvider) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _analysis_context(article: Article) -> ArticleContext:
-    """Bound the primary article input before it crosses the provider boundary."""
+def _analysis_context(article: Article, *, max_text_chars: int = _MAX_ARTICLE_ANALYSIS_CHARS) -> ArticleContext:
+    """Build only the legally authorized, bounded primary input."""
+    excerpt_only = article.legal_basis == "excerpt_only"
+    authorized_text = _authorized_article_text(article)
     return ArticleContext(
         article_id=article.id,
-        title=article.title,
-        text=(article.extracted_text or "")[:_MAX_ARTICLE_ANALYSIS_CHARS],
+        title=None if excerpt_only else article.title,
+        text=authorized_text[:min(_MAX_ARTICLE_ANALYSIS_CHARS, max_text_chars)],
         url=article.url,
+        rights_scope="excerpt_only" if excerpt_only else "full_text",
     )
 
 
@@ -168,11 +193,13 @@ def _excerpt(text: str | None, maximum: int) -> str:
     return excerpt[:maximum]
 
 
-def _relation_context(article: Article) -> RelationContext:
+def _relation_context(article: Article, *, max_excerpt_chars: int = _MAX_SOURCE_RELATION_EXCERPT_CHARS) -> RelationContext:
+    excerpt_only = article.legal_basis == "excerpt_only"
+    authorized_text = _authorized_article_text(article)
     return RelationContext(
         article_id=article.id,
-        title=(article.title or "")[:_MAX_CANDIDATE_TITLE_CHARS],
-        excerpt=_excerpt(article.extracted_text, _MAX_SOURCE_RELATION_EXCERPT_CHARS),
+        title=None if excerpt_only else (article.title or "")[:_MAX_CANDIDATE_TITLE_CHARS],
+        excerpt=_excerpt(authorized_text, min(_MAX_SOURCE_RELATION_EXCERPT_CHARS, max_excerpt_chars)),
     )
 
 
@@ -181,9 +208,10 @@ def _candidate_contexts(
     article: Article,
     *,
     external_provider: bool,
+    max_context_chars: int = _MAX_RELATION_CONTEXT_CHARS,
 ) -> list[RelationContext]:
     """Rank a bounded local pool by keyword overlap; send excerpts for top matches only."""
-    source = _relation_context(article)
+    source = _relation_context(article, max_excerpt_chars=max_context_chars // 3)
     source_terms = _relation_terms(f"{source.title or ''} {source.excerpt}")
     if not source_terms:
         return []
@@ -193,6 +221,8 @@ def _candidate_contexts(
             Article.id,
             Article.title,
             func.substr(Article.extracted_text, 1, 2_000).label("candidate_text"),
+            Article.legal_basis,
+            Article.approved_excerpt,
         )
         .where(Article.id != article.id, Article.status == "extracted")
         .order_by(Article.created_at.desc(), Article.id.desc())
@@ -201,14 +231,22 @@ def _candidate_contexts(
     if external_provider:
         query = query.where(
             Article.review_status == "approved",
-            Article.legal_basis.in_(_EXTERNAL_AI_LEGAL_BASES),
+            or_(
+                Article.legal_basis.in_(_EXTERNAL_AI_LEGAL_BASES),
+                (Article.legal_basis == "excerpt_only") & Article.approved_excerpt.is_not(None),
+            ),
         )
 
     rows = session.execute(query).all()
     ranked: list[tuple[int, int, RelationContext]] = []
     for position, row in enumerate(rows):
-        title = (row.title or "")[:_MAX_CANDIDATE_TITLE_CHARS]
-        excerpt = _excerpt(row.candidate_text, _MAX_CANDIDATE_EXCERPT_CHARS)
+        excerpt_only = row.legal_basis == "excerpt_only"
+        try:
+            source_text = get_approved_excerpt(row) if excerpt_only else row.candidate_text
+        except ApprovedExcerptError:
+            continue
+        title = "" if excerpt_only else (row.title or "")[:_MAX_CANDIDATE_TITLE_CHARS]
+        excerpt = _excerpt(source_text, min(_MAX_CANDIDATE_EXCERPT_CHARS, max_context_chars // 4))
         overlap = len(source_terms.intersection(_relation_terms(f"{title} {excerpt}")))
         if overlap:
             ranked.append(
@@ -221,7 +259,7 @@ def _candidate_contexts(
 
     # Position is the stable recency tie-breaker; keyword overlap ranks first.
     ranked.sort(key=lambda item: (-item[0], item[1]))
-    remaining = _MAX_RELATION_CONTEXT_CHARS - len(source.title or "") - len(source.excerpt)
+    remaining = max_context_chars - len(source.title or "") - len(source.excerpt)
     candidates: list[RelationContext] = []
     for _score, _position, candidate in ranked[:_MAX_CANDIDATES]:
         remaining_for_excerpt = remaining - len(candidate.title or "") - 16
@@ -277,10 +315,25 @@ def _canonical_pair(left: UUID, right: UUID) -> tuple[UUID, UUID]:
     return (left, right) if str(left) <= str(right) else (right, left)
 
 
+def _validate_excerpt_derived_output(result: AiAnalysisResult, excerpt: str) -> None:
+    """Bound every generated field to the size of the reviewer-approved excerpt."""
+    serialized_data = json.dumps(result.extracted_data, ensure_ascii=False, allow_nan=False)
+    if (
+        (result.summary is not None and len(result.summary) > len(excerpt))
+        or result.translated_title is not None
+        or (result.translated_text is not None and len(result.translated_text) > len(excerpt))
+        or len(serialized_data) > len(excerpt)
+    ):
+        raise AiAnalysisError("ExcerptOnlyOutputExpandedBeyondApprovedText")
+
+
 def analyze_article(
     session_factory: sessionmaker[Session],
     article_id: UUID,
     provider: AiProvider,
+    *,
+    budget_policy: AiBudgetPolicy | None = None,
+    run_id: UUID | None = None,
 ) -> ArticleAnalysis:
     """Analyze one extracted article and atomically replace its derived data."""
     if not isinstance(article_id, UUID):
@@ -295,9 +348,29 @@ def analyze_article(
         if external_provider:
             _require_external_ai_clearance(article)
         input_hash = _input_hash(article, provider)
-        context = _analysis_context(article)
-        relation_context = _relation_context(article)
-        candidates = _candidate_contexts(session, article, external_provider=external_provider)
+        if external_provider and budget_policy is None:
+            raise AiAnalysisError("ExternalAiBudgetPolicyRequired")
+        input_char_budget = (
+            max(128, budget_policy.max_input_tokens // 4)
+            if external_provider and budget_policy is not None
+            else _MAX_ARTICLE_ANALYSIS_CHARS
+        )
+        relation_char_budget = (
+            min(_MAX_RELATION_CONTEXT_CHARS, budget_policy.max_input_tokens // 4)
+            if external_provider and budget_policy is not None
+            else _MAX_RELATION_CONTEXT_CHARS
+        )
+        context = _analysis_context(article, max_text_chars=input_char_budget)
+        relation_context = _relation_context(
+            article, max_excerpt_chars=max(128, relation_char_budget // 3)
+        )
+        candidates = _candidate_contexts(
+            session,
+            article,
+            external_provider=external_provider,
+            max_context_chars=relation_char_budget,
+        )
+        excerpt_text = _authorized_article_text(article) if article.legal_basis == "excerpt_only" else None
         existing = session.get(ArticleAnalysis, article_id)
         if (
             existing is not None
@@ -307,18 +380,66 @@ def analyze_article(
         ):
             return existing
 
+    reservation: AiUsageReservation | None = None
+    if external_provider:
+        assert budget_policy is not None
+        reservation = reserve_ai_usage(
+            session_factory,
+            run_id=run_id or uuid4(),
+            article_id=article_id,
+            provider=getattr(provider, "name", "unknown"),
+            model=getattr(provider, "model", "unknown"),
+            request_count=1 + int(bool(candidates)),
+            policy=budget_policy,
+        )
     try:
         # Primary analysis is independent of candidate discovery and is never
         # invalidated when another article arrives.
         result = validate_analysis_result(provider.analyze(context))
-        relations = validate_relation_decisions(
-            provider.find_relations(relation_context, candidates),
-            relation_context,
-            candidates,
-        )
-    except AiProviderError as exc:
-        raise AiAnalysisError(_safe_error_type(str(exc))) from exc
-    except Exception as exc:  # noqa: BLE001 - only the safe class name crosses the boundary
+        raw_relations = provider.find_relations(relation_context, candidates)
+        relations = validate_relation_decisions(raw_relations, relation_context, candidates)
+        if excerpt_text is not None:
+            _validate_excerpt_derived_output(result, excerpt_text)
+            if any(
+                decision.reason is not None and len(decision.reason) > len(excerpt_text)
+                for decision in relations
+            ):
+                raise AiAnalysisError("ExcerptOnlyRelationOutputExpandedBeyondApprovedText")
+        if external_provider:
+            analysis_usage = getattr(result, "usage", None)
+            relation_usage = getattr(raw_relations, "usage", None)
+            if analysis_usage is None or (candidates and relation_usage is None):
+                raise AiAnalysisError("ProviderUsageUnavailable")
+            input_tokens = analysis_usage.input_tokens + (
+                relation_usage.input_tokens if relation_usage is not None else 0
+            )
+            output_tokens = analysis_usage.output_tokens + (
+                relation_usage.output_tokens if relation_usage is not None else 0
+            )
+            assert budget_policy is not None and reservation is not None
+            settle_ai_usage(
+                session_factory,
+                reservation=reservation,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                policy=budget_policy,
+            )
+    except Exception as exc:  # noqa: BLE001 - only safe classifications cross this boundary
+        if reservation is not None:
+            try:
+                mark_ai_usage_uncertain(
+                    session_factory,
+                    reservation=reservation,
+                    error_code=_safe_error_type(type(exc).__name__),
+                )
+            except Exception:  # noqa: BLE001 - preserve the original safe failure
+                pass
+        if isinstance(exc, AiAnalysisError):
+            raise
+        if isinstance(exc, AiProviderError):
+            raise AiAnalysisError(_safe_error_type(str(exc))) from exc
+        if isinstance(exc, AiBudgetError):
+            raise AiAnalysisError(_safe_error_type(str(exc))) from exc
         raise AiAnalysisError(_safe_error_type(type(exc).__name__)) from exc
 
     try:
@@ -411,6 +532,8 @@ def analyze_articles(
     provider: AiProvider,
     *,
     limit: int | None = None,
+    budget_policy: AiBudgetPolicy | None = None,
+    run_id: UUID | None = None,
 ) -> AiRunSummary:
     """Analyze only missing or stale analyses; apply limit after filtering."""
     if limit is not None and (
@@ -426,9 +549,14 @@ def analyze_articles(
                 .order_by(Article.created_at, Article.id)
             )
             if _provider_sends_data_externally(provider):
+                if budget_policy is None:
+                    raise AiAnalysisError("ExternalAiBudgetPolicyRequired")
                 query = query.where(
                     Article.review_status == "approved",
-                    Article.legal_basis.in_(_EXTERNAL_AI_LEGAL_BASES),
+                    or_(
+                        Article.legal_basis.in_(_EXTERNAL_AI_LEGAL_BASES),
+                        (Article.legal_basis == "excerpt_only") & Article.approved_excerpt.is_not(None),
+                    ),
                 )
             article_ids: list[UUID] = []
             for article, analysis in session.execute(query).yield_per(100):
@@ -446,9 +574,16 @@ def analyze_articles(
 
     analyzed = 0
     errors: list[str] = []
+    batch_run_id = run_id or uuid4()
     for article_id in article_ids:
         try:
-            analyze_article(session_factory, article_id, provider)
+            analyze_article(
+                session_factory,
+                article_id,
+                provider,
+                budget_policy=budget_policy,
+                run_id=batch_run_id,
+            )
         except AiAnalysisError as exc:
             errors.append(exc.error_type)
         else:
