@@ -20,9 +20,22 @@ from metal_intelligence.ai import (
     validate_relation_decisions,
 )
 from metal_intelligence.db.base import Base
-from metal_intelligence.models import Article, ArticleAnalysis, ArticleRelation, Reviewer, Source
+from metal_intelligence.models import (
+    AiUsageEvent,
+    Article,
+    ArticleAnalysis,
+    ArticleRelation,
+    Reviewer,
+    Source,
+)
 from metal_intelligence.security.oidc import VerifiedOIDCClaims
-from metal_intelligence.services.ai_budget import AiBudgetPolicy
+from metal_intelligence.services.ai_budget import (
+    AiBudgetError,
+    AiBudgetPolicy,
+    mark_ai_usage_uncertain,
+    reserve_ai_usage,
+    settle_ai_usage,
+)
 from metal_intelligence.services.reviews import (
     VerifiedReviewerIdentity,
     approve_article_excerpt,
@@ -625,5 +638,117 @@ def test_excerpt_only_external_ai_receives_only_reviewed_range_and_publishes_no_
             assert stored.approved_excerpt == excerpt
             assert stored.excerpt_source_hash is not None
             assert session.get(ArticleAnalysis, article.id) is not None
+    finally:
+        engine.dispose()
+
+
+
+def test_ai_budget_ledger_settles_actual_usage_and_preserves_redacted_telemetry():
+    engine, factory = _factory()
+    try:
+        article = _add_article(
+            factory,
+            "https://news.example/budget",
+            "Budget",
+            "Copper markets.",
+        )
+        policy = _budget_policy()
+        run_id = uuid4()
+        reservation = reserve_ai_usage(
+            factory,
+            run_id=run_id,
+            article_id=article.id,
+            provider="openai-compatible",
+            model="test-model",
+            request_count=1,
+            policy=policy,
+        )
+        actual = settle_ai_usage(
+            factory,
+            reservation=reservation,
+            input_tokens=400,
+            output_tokens=200,
+            policy=policy,
+        )
+        assert actual > 0
+        with factory() as session:
+            event = session.get(AiUsageEvent, reservation.event_id)
+            assert event.status == "completed"
+            assert event.input_tokens == 400
+            assert event.output_tokens == 200
+            assert event.actual_cost_microusd == actual
+            assert event.article_id == article.id
+            assert event.run_id == run_id
+            assert not hasattr(event, "prompt")
+            assert not hasattr(event, "article_text")
+    finally:
+        engine.dispose()
+
+
+def test_ai_budget_reservations_enforce_rate_and_concurrency_limits():
+    engine, factory = _factory()
+    try:
+        article = _add_article(
+            factory,
+            "https://news.example/budget-limits",
+            "Budget limits",
+            "Copper markets.",
+        )
+        run_id = uuid4()
+        policy = _budget_policy(max_requests_per_minute=1, max_concurrent_requests=1)
+        first = reserve_ai_usage(
+            factory,
+            run_id=run_id,
+            article_id=article.id,
+            provider="openai-compatible",
+            model="test-model",
+            request_count=1,
+            policy=policy,
+        )
+        with pytest.raises(AiBudgetError, match="rate limit"):
+            reserve_ai_usage(
+                factory,
+                run_id=run_id,
+                article_id=article.id,
+                provider="openai-compatible",
+                model="test-model",
+                request_count=1,
+                policy=policy,
+            )
+        mark_ai_usage_uncertain(
+            factory, reservation=first, error_code="simulated_timeout"
+        )
+        with factory() as session:
+            event = session.get(AiUsageEvent, first.event_id)
+            assert event.status == "uncertain"
+            assert event.error_code == "simulated_timeout"
+            assert event.actual_cost_microusd is None
+            assert event.reserved_cost_microusd > 0
+    finally:
+        engine.dispose()
+
+
+def test_ai_budget_fails_closed_when_maximum_reservation_exceeds_run_ceiling():
+    engine, factory = _factory()
+    try:
+        article = _add_article(
+            factory,
+            "https://news.example/budget-ceiling",
+            "Budget ceiling",
+            "Copper markets.",
+        )
+        policy = _budget_policy(per_run_spend_limit_usd=0.00001)
+        with pytest.raises(AiBudgetError, match="per-run spend ceiling"):
+            reserve_ai_usage(
+                factory,
+                run_id=uuid4(),
+                article_id=article.id,
+                provider="openai-compatible",
+                model="test-model",
+                request_count=1,
+                policy=policy,
+            )
+        with factory() as session:
+            assert session.scalars(select(AiUsageEvent)).all() == []
     finally:
         engine.dispose()
