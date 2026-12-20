@@ -350,7 +350,7 @@ def test_batch_reselects_article_when_its_own_hash_is_stale():
         with factory() as session:
             stored = session.get(ArticleAnalysis, first.id)
             assert stored is not None
-            assert stored.summary == "structured summary"
+            assert stored.summary == "bounded summary"
     finally:
         engine.dispose()
 
@@ -462,7 +462,7 @@ def _approve_article(factory, article_id, legal_basis, subject=None):
 
     with factory() as session:
         reviewer = Reviewer(
-            identity_provider="https://identity.example.test",
+            identity_provider="https://identity.example.test/realms/metals",
             subject=subject or f"reviewer-{uuid4()}",
             display_name="External AI reviewer",
         )
