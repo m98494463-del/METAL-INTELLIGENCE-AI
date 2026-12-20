@@ -3,14 +3,14 @@
 from metal_intelligence.ai.openai_compatible import OpenAICompatibleProvider
 from metal_intelligence.ai.provider import (
     AiAnalysisResult,
-    AiTokenUsage,
-    RelationResults,
     AiProvider,
     AiProviderError,
+    AiTokenUsage,
     ArticleContext,
     MockAiProvider,
     RelationContext,
     RelationDecision,
+    RelationResults,
     validate_analysis_result,
     validate_relation_decisions,
 )
