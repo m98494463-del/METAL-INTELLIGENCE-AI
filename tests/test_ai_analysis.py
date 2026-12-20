@@ -503,3 +503,35 @@ def test_external_provider_candidates_must_be_approved_and_legally_cleared():
         assert excerpt_candidate.id not in candidate_ids
     finally:
         engine.dispose()
+
+
+def test_relation_candidates_are_ranked_by_keyword_overlap_not_recency_alone():
+    engine, factory = _factory()
+    try:
+        primary = _add_article(
+            factory,
+            "https://news.example/primary",
+            "Copper production",
+            "Copper mining output increased.",
+        )
+        relevant = _add_article(
+            factory,
+            "https://news.example/relevant",
+            "Copper supply",
+            "Copper supply expanded at major mines.",
+        )
+        _add_article(
+            factory,
+            "https://news.example/unrelated",
+            "Nickel market",
+            "Nickel inventory moved higher.",
+        )
+
+        provider = _CountingProvider()
+        analyze_article(factory, primary.id, provider)
+
+        assert [candidate.article_id for candidate in provider.last_candidates] == [
+            relevant.id
+        ]
+    finally:
+        engine.dispose()
