@@ -230,7 +230,6 @@ def decide_article_review(
     return result
 
 
-
 @dataclass(frozen=True)
 class ExcerptApprovalResult:
     article_id: uuid.UUID
