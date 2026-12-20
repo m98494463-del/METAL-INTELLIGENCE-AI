@@ -78,10 +78,15 @@ def _build_parser() -> argparse.ArgumentParser:
     # این دو مقدار امضا یا از IdP اعتبارسنجی نمی‌شوند؛ درستی آن‌ها بر عهدهٔ
     # اپراتور اجراکنندهٔ CLI است و تصمیم به نام آن هویت ثبت می‌شود.
     review_parser.add_argument(
-        "--issuer", required=True, help="issuer هویت بازبین (اعتماد اپراتوری)"
+        "--issuer", default=None, help="issuer فقط برای CLI اپراتوری غیرتولیدی"
     )
     review_parser.add_argument(
-        "--subject", required=True, help="subject هویت بازبین (اعتماد اپراتوری)"
+        "--subject", default=None, help="subject فقط برای CLI اپراتوری غیرتولیدی"
+    )
+    review_parser.add_argument(
+        "--token-env",
+        default="METAL_AI_OIDC_ID_TOKEN",
+        help="نام متغیر محیطی حاوی OIDC ID token",
     )
     review_parser.add_argument(
         "--decision",
