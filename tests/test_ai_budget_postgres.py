@@ -129,3 +129,79 @@ def test_parallel_reservations_cannot_cross_distributed_budget_limits(
                 session.execute(delete(Source).where(Source.id == source_id))
             session.commit()
         engine.dispose()
+
+
+
+def test_two_sequential_provider_calls_consume_one_concurrency_slot():
+    engine, factory = _factory()
+    provider = f"openai-budget-sequential-{uuid4().hex[:12]}"
+    source_id = None
+    article_id = None
+    policy = AiBudgetPolicy(
+        max_input_tokens=256,
+        max_output_tokens=256,
+        max_requests_per_minute=100,
+        max_concurrent_requests=1,
+        per_run_spend_limit_usd=10.0,
+        rolling_spend_limit_usd=100.0,
+        rolling_window_days=30,
+        input_price_per_million_usd=10.0,
+        output_price_per_million_usd=10.0,
+        lease_seconds=120,
+    )
+    try:
+        with factory() as session:
+            source = Source(
+                name="Sequential AI budget test",
+                url=f"https://example.test/source/{uuid4()}",
+            )
+            session.add(source)
+            session.flush()
+            article = Article(
+                source_id=source.id,
+                requested_url=f"https://example.test/article/{uuid4()}",
+                url=f"https://example.test/article/{uuid4()}",
+                title="Sequential concurrency test",
+                extracted_text="A bounded test article.",
+                status="extracted",
+            )
+            session.add_all(
+                [article, AiProviderControl(provider_name=provider)]
+            )
+            session.commit()
+            source_id = source.id
+            article_id = article.id
+
+        first = reserve_ai_usage(
+            factory,
+            run_id=uuid4(),
+            article_id=article_id,
+            provider=provider,
+            model="test-model",
+            request_count=2,
+            policy=policy,
+        )
+        assert first.request_count == 2
+
+        with pytest.raises(AiBudgetError, match="concurrency limit"):
+            reserve_ai_usage(
+                factory,
+                run_id=uuid4(),
+                article_id=article_id,
+                provider=provider,
+                model="test-model",
+                request_count=2,
+                policy=policy,
+            )
+    finally:
+        with factory() as session:
+            session.execute(delete(AiUsageEvent).where(AiUsageEvent.provider == provider))
+            session.execute(
+                delete(AiProviderControl).where(AiProviderControl.provider_name == provider)
+            )
+            if article_id is not None:
+                session.execute(delete(Article).where(Article.id == article_id))
+            if source_id is not None:
+                session.execute(delete(Source).where(Source.id == source_id))
+            session.commit()
+        engine.dispose()
