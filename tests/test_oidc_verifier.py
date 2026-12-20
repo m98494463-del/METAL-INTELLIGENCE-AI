@@ -158,7 +158,6 @@ def test_verified_claims_cannot_be_forged_with_public_dataclass_constructor():
         VerifiedReviewerIdentity.from_verified_claims(fabricated)
 
 
-
 def test_oidc_rejects_duplicate_claim_keys(monkeypatch):
     verifier = _verifier(monkeypatch)
     first = _b64(
