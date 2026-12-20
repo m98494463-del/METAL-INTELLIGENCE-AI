@@ -110,7 +110,8 @@ def _build_parser() -> argparse.ArgumentParser:
     excerpt_parser.add_argument("--start-offset", required=True, type=int, dest="start_offset")
     excerpt_parser.add_argument("--end-offset", required=True, type=int, dest="end_offset")
     excerpt_parser.add_argument(
-        "--token-env", default="METAL_AI_OIDC_ID_TOKEN",
+        "--token-env",
+        default="METAL_AI_OIDC_ID_TOKEN",
         help="نام متغیر محیطی حاوی OIDC ID token",
     )
 
