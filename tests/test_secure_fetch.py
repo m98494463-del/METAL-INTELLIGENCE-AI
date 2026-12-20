@@ -11,10 +11,12 @@ from metal_intelligence.fetching import http as fetch_module
 from metal_intelligence.fetching.http import (
     FetchError,
     FetchTimeoutError,
+    HTTPStatusError,
     RedirectError,
     ResponseTooLargeError,
     UnsafeTargetError,
     fetch_url,
+    validate_conditional_header,
 )
 
 
@@ -565,3 +567,157 @@ def test_invalid_limits_are_rejected(kwargs):
 def test_invalid_user_agent_is_rejected(user_agent):
     with pytest.raises(ValueError):
         fetch_url("https://news.example", user_agent=user_agent)
+
+
+# --- Conditional GET (ETag / Last-Modified / 304) ---
+
+
+def test_conditional_headers_are_sent_on_request(monkeypatch):
+    connection = FakeConnection(FakeResponse(200, {"ETag": '"v2"'}, b"feed-body"))
+    patch_public_destination(monkeypatch, connection)
+
+    result = fetch_url(
+        "https://news.example/feed.xml",
+        if_none_match='"v1"',
+        if_modified_since="Tue, 01 Dec 2026 05:00:00 GMT",
+        allow_not_modified=True,
+    )
+
+    request_headers = connection.request_args[2]
+    assert request_headers["If-None-Match"] == '"v1"'
+    assert request_headers["If-Modified-Since"] == "Tue, 01 Dec 2026 05:00:00 GMT"
+    assert result.status_code == 200
+    assert result.body == b"feed-body"
+
+
+def test_304_raises_http_status_error_by_default(monkeypatch):
+    connection = FakeConnection(FakeResponse(304, {}, b""))
+    patch_public_destination(monkeypatch, connection)
+
+    with pytest.raises(HTTPStatusError) as excinfo:
+        fetch_url("https://news.example/feed.xml", if_none_match='"v1"')
+
+    assert excinfo.value.status_code == 304
+
+
+def test_304_is_successful_response_with_allow_not_modified(monkeypatch):
+    connection = FakeConnection(FakeResponse(304, {"ETag": '"v1"'}, b""))
+    patch_public_destination(monkeypatch, connection)
+
+    result = fetch_url(
+        "https://news.example/feed.xml",
+        if_none_match='"v1"',
+        allow_not_modified=True,
+    )
+
+    assert result.status_code == 304
+    assert result.body == b""
+    assert result.headers["etag"] == '"v1"'
+
+
+def test_conditional_header_values_are_validated():
+    assert validate_conditional_header("If-None-Match", None) is None
+    assert validate_conditional_header("If-None-Match", '"etag-1"') == '"etag-1"'
+
+    # CRLF تزریق هدر را می‌شکند.
+    with pytest.raises(ValueError):
+        validate_conditional_header("If-None-Match", "bad" + chr(13) + chr(10) + "Injected: 1")
+    # نویسهٔ کنترلی ممنوع.
+    with pytest.raises(ValueError):
+        validate_conditional_header("If-None-Match", "bad" + chr(0) + "value")
+    # سقف طول.
+    with pytest.raises(ValueError):
+        validate_conditional_header("If-None-Match", "x" * 2000)
+    # رشتهٔ خالی مجاز نیست (None یعنی بدون شرط).
+    with pytest.raises(ValueError):
+        validate_conditional_header("If-Modified-Since", "")
+
+
+def test_fetch_url_rejects_invalid_conditional_header_before_connecting(monkeypatch):
+    created = []
+    monkeypatch.setattr(
+        fetch_module,
+        "_build_pinned_connection",
+        lambda *args: created.append(args),
+    )
+
+    with pytest.raises(ValueError):
+        fetch_url(
+            "https://news.example/feed.xml", if_none_match="bad" + chr(13) + chr(10) + "Injected: 1"
+        )
+
+    # هیچ اتصالی ساخته نشده است.
+    assert created == []
+
+
+def _use_ordered_connections(monkeypatch, connections):
+    monkeypatch.setattr(
+        fetch_module,
+        "_resolve_public_addresses",
+        lambda host, port, timeout=5.0: [public_ip()],
+    )
+    monkeypatch.setattr(
+        fetch_module,
+        "_build_pinned_connection",
+        lambda *args: connections.pop(0),
+    )
+
+
+@pytest.mark.parametrize(
+    ("location", "final_url"),
+    [
+        ("https://cdn.example/feed.xml", "https://cdn.example/feed.xml"),
+        ("/final.xml", "https://news.example/final.xml"),
+    ],
+)
+def test_redirect_drops_conditional_headers_for_any_new_destination(
+    monkeypatch, location, final_url
+):
+    first = FakeConnection(FakeResponse(302, {"Location": location}))
+    second = FakeConnection(
+        FakeResponse(200, {"Content-Type": "application/rss+xml"}, b"feed-body")
+    )
+    _use_ordered_connections(monkeypatch, [first, second])
+
+    result = fetch_url(
+        "https://news.example/feed.xml",
+        if_none_match='"origin-v1"',
+        if_modified_since="Tue, 01 Dec 2026 05:00:00 GMT",
+        allow_not_modified=True,
+    )
+
+    assert result.final_url == final_url
+    assert first.request_args[2]["If-None-Match"] == '"origin-v1"'
+    assert first.request_args[2]["If-Modified-Since"] == "Tue, 01 Dec 2026 05:00:00 GMT"
+    assert "If-None-Match" not in second.request_args[2]
+    assert "If-Modified-Since" not in second.request_args[2]
+
+
+def test_redirect_destination_304_is_not_accepted_as_origin_not_modified(monkeypatch):
+    first = FakeConnection(FakeResponse(302, {"Location": "https://cdn.example/feed.xml"}))
+    second = FakeConnection(FakeResponse(304, {}, b""))
+    _use_ordered_connections(monkeypatch, [first, second])
+
+    with pytest.raises(HTTPStatusError) as excinfo:
+        fetch_url(
+            "https://news.example/feed.xml",
+            if_none_match='"origin-v1"',
+            allow_not_modified=True,
+        )
+
+    assert excinfo.value.status_code == 304
+    assert "If-None-Match" not in second.request_args[2]
+
+
+def test_non_ascii_conditional_header_is_rejected_before_connecting(monkeypatch):
+    created = []
+    monkeypatch.setattr(
+        fetch_module,
+        "_build_pinned_connection",
+        lambda *args: created.append(args),
+    )
+
+    with pytest.raises(ValueError):
+        fetch_url("https://news.example/feed.xml", if_none_match='"etag-😀"')
+
+    assert created == []

@@ -13,6 +13,7 @@ import uuid
 
 from sqlalchemy import text
 
+from metal_intelligence.config import get_settings
 from metal_intelligence.db.session import create_database_engine, create_session_factory
 from metal_intelligence.worker import run_once
 
@@ -23,12 +24,40 @@ def _build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("db-check", help="بررسی اتصال PostgreSQL و UTF8 بودن server_encoding")
 
+    queue_worker_parser = subparsers.add_parser(
+        "worker",
+        help="enqueue و پردازش Jobهای پایدار منابع page و feed",
+    )
+    queue_worker_parser.add_argument(
+        "--max-jobs",
+        type=int,
+        default=None,
+        help="سقف تعداد Jobهای پردازش‌شده در این چرخه",
+    )
+
     worker_parser = subparsers.add_parser("worker-once", help="یک دور پردازش منابع فعال")
     worker_parser.add_argument(
         "--limit",
         type=int,
         default=None,
         help="سقف تعداد منابع پردازش‌شده در این دور",
+    )
+
+    source_parser = subparsers.add_parser(
+        "source-add", help="ثبت منبع صفحه یا منبع feed (RSS/Atom)"
+    )
+    source_parser.add_argument("--name", required=True, help="نام نمایشی منبع")
+    source_parser.add_argument("--url", required=True, help="URL صفحه یا feed (فقط HTTP/HTTPS)")
+    source_parser.add_argument(
+        "--kind",
+        choices=["page", "feed"],
+        default="page",
+        help="نوع منبع: page (پیش‌فرض) یا feed",
+    )
+    source_parser.add_argument(
+        "--disabled",
+        action="store_true",
+        help="ثبت منبع در وضعیت غیرفعال",
     )
 
     reviewer_parser = subparsers.add_parser(
@@ -103,6 +132,22 @@ def _cmd_db_check() -> int:
             engine.dispose()
 
 
+def _safe_error_class_name(value: str | None) -> str:
+    """فقط نام کلاس خطای تولیدشده توسط Worker را برای خروجی می‌پذیرد.
+
+    SourceOutcome داخلی ممکن است در آزمون یا caller مقدار متن آزاد داشته باشد؛
+    چاپ مستقیم آن می‌تواند متن خام Exception را افشا کند.
+    """
+    if (
+        isinstance(value, str)
+        and value.isidentifier()
+        and value[:1].isupper()
+        and value.endswith("Error")
+    ):
+        return value
+    return "ProcessingError"
+
+
 def _cmd_worker_once(limit: int | None) -> int:
     engine = None
     try:
@@ -124,9 +169,116 @@ def _cmd_worker_once(limit: int | None) -> int:
         f"{summary.skipped} skipped, "
         f"{summary.failed} failed."
     )
+    if summary.feeds_polled:
+        print(
+            f"  feeds polled: {summary.feeds_polled}, new feed entries: {summary.feed_entries_new}"
+        )
     for outcome in summary.outcomes:
         if not outcome.ok:
-            print(f"  FAILED {outcome.source_url} ({outcome.error})", file=sys.stderr)
+            # URL منبع ممکن است token/query حساس داشته باشد؛ فقط شناسهٔ منبع و
+            # نام کلاس خطای sanitized در خروجی اپراتوری نوشته می‌شود.
+            print(
+                f"  FAILED source_id={outcome.source_id} "
+                f"error={_safe_error_class_name(outcome.error)}",
+                file=sys.stderr,
+            )
+    return 0
+
+
+def _cmd_worker(max_jobs: int | None) -> int:
+    """یک چرخهٔ صف پایدار را با حدود پیکربندی‌شده اجرا می‌کند."""
+    from metal_intelligence.worker_queue import run_worker_cycle
+
+    engine = None
+    try:
+        settings = get_settings()
+        engine = create_database_engine(settings)
+        result = run_worker_cycle(
+            create_session_factory(engine),
+            poll_interval_minutes=settings.worker_poll_interval_minutes,
+            max_attempts=settings.worker_max_attempts,
+            lease_seconds=settings.worker_job_lease_seconds,
+            job_timeout_seconds=settings.worker_job_timeout_seconds,
+            retry_base_seconds=settings.worker_retry_base_seconds,
+            retry_max_seconds=settings.worker_retry_max_seconds,
+            max_jobs=max_jobs,
+        )
+    except Exception as exc:
+        # DSN، URL منبع و متن exception هرگز در خروجی اپراتوری نوشته نمی‌شوند.
+        print(f"Worker cycle failed ({type(exc).__name__}).", file=sys.stderr)
+        return 1
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+    print(
+        "Worker cycle: "
+        f"enqueued={result.enqueued} "
+        f"succeeded={result.succeeded} "
+        f"retried={result.retried} "
+        f"failed={result.failed} "
+        f"lease_lost={result.lease_lost}"
+    )
+    return 1 if result.failed or result.lease_lost else 0
+
+
+def _cmd_source_add(name: str, url: str, kind: str, disabled: bool) -> int:
+    from sqlalchemy import select
+
+    from metal_intelligence.models import SOURCE_KIND_FEED, SOURCE_KIND_PAGE, Source
+    from metal_intelligence.urls import normalize_source_url
+
+    if kind not in (SOURCE_KIND_PAGE, SOURCE_KIND_FEED):
+        print(f"Source add failed: unknown kind {kind!r}.", file=sys.stderr)
+        return 1
+
+    normalized_name = name.strip()
+    if not normalized_name:
+        print("Source add failed: --name is required.", file=sys.stderr)
+        return 1
+
+    # نرمال‌سازی پیش از جست‌وجوی تکراری: دو رشتهٔ متفاوت (مثل تفاوت fragment)
+    # می‌توانند به یک URL canonical برسند و باید همان یک منبع دیده شوند.
+    try:
+        normalized_url = normalize_source_url(url)
+    except ValueError as exc:
+        # پیام‌های اعتبارسنجی URL امن‌اند و برای اپراتور مفیدند.
+        print(f"Source add failed: {exc}", file=sys.stderr)
+        return 1
+
+    engine = None
+    try:
+        engine = create_database_engine()
+        session = create_session_factory(engine)()
+        try:
+            existing = session.scalar(select(Source).where(Source.url == normalized_url))
+            if existing is not None:
+                # پیام شامل خود URL نیست تا توکن احتمالی query لو نرود.
+                print(
+                    "Source add failed: a source with this URL already exists "
+                    f"(source_id={existing.id}, kind={existing.kind}).",
+                    file=sys.stderr,
+                )
+                return 1
+            source = Source(
+                name=normalized_name,
+                url=normalized_url,
+                kind=kind,
+                enabled=not disabled,
+            )
+            session.add(source)
+            session.commit()
+            source_id = source.id
+        finally:
+            session.close()
+    except Exception as exc:
+        print(f"Source add failed ({type(exc).__name__}).", file=sys.stderr)
+        return 1
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+    print(f"Source registered: source_id={source_id} kind={kind} enabled={not disabled}")
     return 0
 
 
@@ -263,8 +415,12 @@ def main() -> int:
 
     if args.command == "db-check":
         return _cmd_db_check()
+    if args.command == "worker":
+        return _cmd_worker(args.max_jobs)
     if args.command == "worker-once":
         return _cmd_worker_once(args.limit)
+    if args.command == "source-add":
+        return _cmd_source_add(args.name, args.url, args.kind, args.disabled)
     if args.command == "reviewer-register":
         return _cmd_reviewer_register(args.issuer, args.subject, args.display_name)
     if args.command == "review":

@@ -23,6 +23,12 @@ from metal_intelligence.urls import normalize_source_url
 
 SOURCE_CONFIG_TYPE = JSON().with_variant(JSONB(), "postgresql")
 
+# انواع منبع: صفحهٔ منفرد مقاله یا feed کامل (RSS/Atom). مقدار پیش‌فرض 'page'
+# رفتار همهٔ رکوردها و تست‌های پیشین را بدون تغییر نگه می‌دارد.
+SOURCE_KIND_PAGE = "page"
+SOURCE_KIND_FEED = "feed"
+SOURCE_KINDS = (SOURCE_KIND_PAGE, SOURCE_KIND_FEED)
+
 
 class Source(Base):
     """یک منبع خبر یا مقاله که توسط مدیر سامانه تعریف می‌شود."""
@@ -34,6 +40,10 @@ class Source(Base):
             "url LIKE 'http://%' OR url LIKE 'https://%'",
             name="url_http_scheme",
         ),
+        CheckConstraint(
+            "kind IN ('page', 'feed')",
+            name="source_kind",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -43,6 +53,12 @@ class Source(Base):
     )
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     url: Mapped[str] = mapped_column(String(2048), nullable=False, unique=True)
+    kind: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default=SOURCE_KIND_PAGE,
+        server_default=text("'page'"),
+    )
     enabled: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

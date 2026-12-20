@@ -39,7 +39,8 @@ def test_worker_once_reports_summary(monkeypatch, capsys):
 
 
 def test_worker_once_reports_failures_on_stderr(monkeypatch, capsys):
-
+    source_id = uuid.uuid4()
+    sensitive_url = "https://example.com/broken?api_key=super-secret&signature=private"
     summary = WorkerRunSummary(
         processed=2,
         extracted=1,
@@ -47,8 +48,8 @@ def test_worker_once_reports_failures_on_stderr(monkeypatch, capsys):
         skipped=0,
         outcomes=(
             SourceOutcome(
-                source_id=uuid.uuid4(),
-                source_url="https://example.com/broken",
+                source_id=source_id,
+                source_url=sensitive_url,
                 ok=False,
                 error="FetchError",
             ),
@@ -65,7 +66,10 @@ def test_worker_once_reports_failures_on_stderr(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert result == 0
     assert "1 extracted, 0 skipped, 1 failed" in captured.out
-    assert "FAILED https://example.com/broken (FetchError)" in captured.err
+    assert f"FAILED source_id={source_id} error=FetchError" in captured.err
+    assert "super-secret" not in captured.out + captured.err
+    assert "signature=private" not in captured.out + captured.err
+    assert sensitive_url not in captured.out + captured.err
 
 
 def test_worker_once_converts_engine_error_to_stable_message(monkeypatch, capsys):
@@ -84,3 +88,32 @@ def test_worker_once_converts_engine_error_to_stable_message(monkeypatch, capsys
     captured = capsys.readouterr()
     assert result == 1
     assert captured.err == "Worker run failed (RuntimeError).\n"
+
+
+def test_worker_once_never_prints_raw_exception_text(monkeypatch, capsys):
+    source_id = uuid.uuid4()
+    summary = WorkerRunSummary(
+        processed=1,
+        extracted=0,
+        failed=1,
+        skipped=0,
+        outcomes=(
+            SourceOutcome(
+                source_id=source_id,
+                source_url="https://example.com/?token=do-not-print",
+                ok=False,
+                error="FetchError: do-not-print",
+            ),
+        ),
+    )
+    monkeypatch.setattr(cli, "create_database_engine", lambda: FakeEngine())
+    monkeypatch.setattr(cli, "create_session_factory", lambda engine: engine)
+    monkeypatch.setattr(cli, "run_once", lambda session_factory, *, limit=None: summary)
+    monkeypatch.setattr(sys, "argv", ["metal-intelligence", "worker-once"])
+
+    assert cli.main() == 0
+
+    captured = capsys.readouterr()
+    assert f"source_id={source_id}" in captured.err
+    assert "error=ProcessingError" in captured.err
+    assert "do-not-print" not in captured.out + captured.err
