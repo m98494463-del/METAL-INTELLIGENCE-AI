@@ -60,7 +60,7 @@ class PublicationResult:
 
 
 def _render_safe_content(article: Article) -> str:
-    """Render the approved source excerpt for excerpt-only rights; never the full article."""
+    """Render only the legally authorized source text as escaped HTML."""
     source_text = (
         get_approved_excerpt(article)
         if article.legal_basis == "excerpt_only"
