@@ -58,12 +58,9 @@ class AiBudgetPolicy:
             self.output_price_per_million_usd,
         )
         if any(
-            not math.isfinite(value) or not 0 < value <= 1_000_000
-            for value in prices_and_limits
+            not math.isfinite(value) or not 0 < value <= 1_000_000 for value in prices_and_limits
         ):
-            raise ValueError(
-                "AI pricing and spend ceilings must be finite and at most 1000000 USD"
-            )
+            raise ValueError("AI pricing and spend ceilings must be finite and at most 1000000 USD")
 
 
 @dataclass(frozen=True, slots=True)
