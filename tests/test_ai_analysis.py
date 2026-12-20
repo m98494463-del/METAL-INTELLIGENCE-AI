@@ -530,8 +530,6 @@ def test_relation_candidates_are_ranked_by_keyword_overlap_not_recency_alone():
         provider = _CountingProvider()
         analyze_article(factory, primary.id, provider)
 
-        assert [candidate.article_id for candidate in provider.last_candidates] == [
-            relevant.id
-        ]
+        assert [candidate.article_id for candidate in provider.last_candidates] == [relevant.id]
     finally:
         engine.dispose()
