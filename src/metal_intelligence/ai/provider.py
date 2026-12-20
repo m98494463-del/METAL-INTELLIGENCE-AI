@@ -67,6 +67,8 @@ class AiAnalysisResult:
 class AiProvider(Protocol):
     name: str
     model: str
+    # True means the provider sends article data to a third-party service.
+    # Unknown implementations are treated as external by the service layer.
 
     def analyze(self, article: ArticleContext) -> AiAnalysisResult:
         """Summarize, translate, and extract structured data for one article."""
@@ -115,6 +117,7 @@ class MockAiProvider:
     """Deterministic offline contract test double, not a real AI provider."""
 
     name = "mock"
+    sends_data_externally = False
 
     def __init__(self, model: str = "mock-v1") -> None:
         if not model or len(model) > 100 or any(ord(char) < 32 for char in model):
