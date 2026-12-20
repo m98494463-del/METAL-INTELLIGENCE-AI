@@ -56,7 +56,7 @@ class VerifiedReviewerIdentity:
     verified: bool = False
 
     @classmethod
-    def from_verified_claims(cls, claims) -> "VerifiedReviewerIdentity":
+    def from_verified_claims(cls, claims) -> VerifiedReviewerIdentity:
         from metal_intelligence.security.oidc import VerifiedOIDCClaims
 
         if not isinstance(claims, VerifiedOIDCClaims):
