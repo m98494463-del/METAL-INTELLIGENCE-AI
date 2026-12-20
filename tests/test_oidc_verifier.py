@@ -216,7 +216,6 @@ def test_oidc_rejects_mismatched_authorized_party_even_with_single_audience(monk
         verifier.verify(_token(_claims(azp="another-client")))
 
 
-
 def test_oidc_verifies_real_rs256_signature_and_rejects_tampering(monkeypatch):
     issuer = "https://identity.example.test/realms/metals"
 
