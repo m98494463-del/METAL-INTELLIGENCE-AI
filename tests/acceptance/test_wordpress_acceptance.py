@@ -167,6 +167,24 @@ def test_creates_real_draft(client: WordPressClient):
 
 
 @requires_acceptance
+def test_wp_insert_post_lifecycle_hooks_run_outside_plugin_transaction(client: WordPressClient):
+    draft = client.create_draft(
+        operation_id=uuid.uuid4(),
+        title="Acceptance: lifecycle hooks outside transaction",
+        content="<p>Hook transaction probe.</p>",
+    )
+
+    observed = _wpcli(
+        "post",
+        "meta",
+        "get",
+        str(draft.post_id),
+        "_metal_intelligence_test_hook_in_transaction",
+    )
+    assert observed == "0"
+
+
+@requires_acceptance
 def test_retry_with_same_operation_id_returns_same_post(client: WordPressClient):
     operation_id = uuid.uuid4()
 

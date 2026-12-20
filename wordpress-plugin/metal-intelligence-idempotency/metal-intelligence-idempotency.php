@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Metal Intelligence Draft Idempotency
  * Description: Authenticated, idempotent REST endpoint that can create WordPress Drafts only.
- * Version: 0.1.0
+ * Version: 0.2.0
  */
 
 if (!defined('ABSPATH')) {
@@ -61,7 +61,7 @@ function metal_intelligence_register_routes() {
 }
 add_action('rest_api_init', 'metal_intelligence_register_routes');
 
-function metal_intelligence_tables_are_transactional() {
+function metal_intelligence_tables_use_innodb() {
     global $wpdb;
 
     $required_tables = array(
@@ -86,10 +86,113 @@ function metal_intelligence_tables_are_transactional() {
     return true;
 }
 
+/**
+ * MySQL named locks serialize a single operation across requests without
+ * keeping a SQL transaction open while WordPress lifecycle hooks execute.
+ * The lock name is deterministic and stays below MySQL's 64-byte limit.
+ */
+function metal_intelligence_operation_lock_name($operation_id) {
+    return 'mi_draft_' . substr(hash('sha256', $operation_id), 0, 40);
+}
+
+function metal_intelligence_acquire_operation_lock($operation_id) {
+    global $wpdb;
+
+    $lock_name = metal_intelligence_operation_lock_name($operation_id);
+    $acquired = $wpdb->get_var(
+        $wpdb->prepare('SELECT GET_LOCK(%s, %d)', $lock_name, 30)
+    );
+
+    if ((string) $acquired !== '1') {
+        return false;
+    }
+
+    return $lock_name;
+}
+
+function metal_intelligence_release_operation_lock($lock_name) {
+    global $wpdb;
+
+    $released = $wpdb->get_var(
+        $wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock_name)
+    );
+    if ((string) $released !== '1') {
+        error_log('metal-intelligence: operation lock release was not confirmed');
+    }
+}
+
+function metal_intelligence_operation_row($table, $operation_id) {
+    global $wpdb;
+
+    return $wpdb->get_row(
+        $wpdb->prepare(
+            "SELECT operation_id, post_id, state FROM {$table} WHERE operation_id = %s",
+            $operation_id
+        )
+    );
+}
+
+/**
+ * Recover a post written before the operation mapping was persisted.
+ *
+ * The private meta is the primary recovery key. The deterministic slug is a
+ * fallback for the narrow failure window after wp_posts was written but
+ * before meta_input or the operation mapping completed.
+ */
+function metal_intelligence_find_orphaned_post($operation_id) {
+    $query = array(
+        'post_type' => 'post',
+        'post_status' => 'any',
+        'numberposts' => 2,
+        'fields' => 'ids',
+        'suppress_filters' => true,
+    );
+
+    $existing_ids = get_posts(
+        array_merge(
+            $query,
+            array(
+                'meta_key' => '_metal_intelligence_operation_id',
+                'meta_value' => $operation_id,
+            )
+        )
+    );
+
+    if (count($existing_ids) > 1) {
+        throw new RuntimeException('Multiple posts claim the same operation identifier.');
+    }
+    if (!empty($existing_ids)) {
+        return (int) $existing_ids[0];
+    }
+
+    $slug = 'mi-' . str_replace('-', '', $operation_id);
+    $slug_ids = get_posts(array_merge($query, array('name' => $slug)));
+    if (count($slug_ids) > 1) {
+        throw new RuntimeException('Multiple posts claim the operation recovery slug.');
+    }
+    if (empty($slug_ids)) {
+        return 0;
+    }
+
+    $post_id = (int) $slug_ids[0];
+    $stored_operation_id = (string) get_post_meta(
+        $post_id,
+        '_metal_intelligence_operation_id',
+        true
+    );
+    if ($stored_operation_id !== '' && $stored_operation_id !== $operation_id) {
+        throw new RuntimeException('The operation recovery slug belongs to another operation.');
+    }
+
+    update_post_meta($post_id, '_metal_intelligence_operation_id', $operation_id);
+    return $post_id;
+}
+
 function metal_intelligence_draft_response($operation_id, $post_id, $created) {
     $post = get_post($post_id);
     if (!$post || $post->post_status !== 'draft') {
-        // برای رسیدگی اپراتور: کدام operation به کدام پست با چه وضعیتی تعارض دارد.
+        // Mapping remains durable after COMMIT/autocommit. A non-Draft is a
+        // deterministic conflict; never create a replacement post.
         error_log(sprintf(
             'metal-intelligence: conflict operation_id=%s post_id=%d actual_status=%s',
             $operation_id,
@@ -137,7 +240,7 @@ function metal_intelligence_create_draft(WP_REST_Request $request) {
         );
     }
 
-    if (!metal_intelligence_tables_are_transactional()) {
+    if (!metal_intelligence_tables_use_innodb()) {
         return new WP_Error(
             'metal_intelligence_non_transactional_storage',
             'The posts, postmeta and idempotency tables must use InnoDB.',
@@ -145,52 +248,50 @@ function metal_intelligence_create_draft(WP_REST_Request $request) {
         );
     }
 
-    $table = metal_intelligence_operations_table();
-    $now = current_time('mysql', true);
-
-    // All participating WordPress tables must use a transactional engine (InnoDB).
-    // The operation reservation, post, post meta and mapping row commit atomically.
-    if ($wpdb->query('START TRANSACTION') === false) {
+    $lock_name = metal_intelligence_acquire_operation_lock($operation_id);
+    if ($lock_name === false) {
         return new WP_Error(
-            'metal_intelligence_transaction_failed',
-            'Could not begin the Draft transaction.',
-            array('status' => 500)
+            'metal_intelligence_operation_busy',
+            'The Draft operation is busy; retry with the same operation_id.',
+            array('status' => 503)
         );
     }
 
-    try {
-        $inserted = $wpdb->insert(
-            $table,
-            array(
-                'operation_id' => $operation_id,
-                'state' => 'creating',
-                'created_at' => $now,
-                'updated_at' => $now,
-            ),
-            array('%s', '%s', '%s', '%s')
-        );
+    $table = metal_intelligence_operations_table();
+    $now = current_time('mysql', true);
 
-        // A duplicate primary key waits for a concurrent transaction, then the
-        // locking read below observes its committed post_id.
-        $row = $wpdb->get_row(
-            $wpdb->prepare(
-                "SELECT operation_id, post_id, state FROM {$table} WHERE operation_id = %s FOR UPDATE",
-                $operation_id
-            )
-        );
+    try {
+        // Reservation is autocommitted before wp_insert_post. This ensures
+        // WordPress hooks do not run inside a plugin-owned SQL transaction.
+        $row = metal_intelligence_operation_row($table, $operation_id);
         if (!$row) {
-            throw new RuntimeException('Could not reserve the operation identifier.');
+            $inserted = $wpdb->insert(
+                $table,
+                array(
+                    'operation_id' => $operation_id,
+                    'state' => 'creating',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ),
+                array('%s', '%s', '%s', '%s')
+            );
+            if ($inserted === false) {
+                // A previous attempt or a duplicate request may have reserved
+                // this ID. Re-read before deciding that reservation failed.
+                $row = metal_intelligence_operation_row($table, $operation_id);
+                if (!$row) {
+                    throw new RuntimeException('Could not reserve the operation identifier.');
+                }
+            } else {
+                $row = metal_intelligence_operation_row($table, $operation_id);
+            }
+        }
+
+        if (!$row) {
+            throw new RuntimeException('The operation reservation disappeared.');
         }
 
         if ($row->post_id !== null) {
-            // پایان تراکنش پیش از ساختن پاسخ. خواندن‌های سازگار داخل این تراکنش
-            // ممکن است با read view قدیمی‌تر از کامیت تراکنش برنده کار کنند و
-            // پستِ کامیت‌شده را «یافت‌نشده» ببینند (409 اشتباه). در autocommit
-            // خواندن‌ها دادهٔ جاری می‌بینند. تراکنشِ ما در این مسیر تغییری
-            // ثبت نکرده است، پس COMMIT فقط قفل‌ها را آزاد می‌کند.
-            if ($wpdb->query('COMMIT') === false) {
-                throw new RuntimeException('Could not commit the existing Draft result.');
-            }
             return metal_intelligence_draft_response(
                 $operation_id,
                 (int) $row->post_id,
@@ -198,59 +299,38 @@ function metal_intelligence_create_draft(WP_REST_Request $request) {
             );
         }
 
-        // Recovery path for a previously interrupted operation. The surrounding
-        // transaction ensures post + meta + operation mapping cannot partially commit.
-        $existing_ids = get_posts(
-            array(
-                'post_type' => 'post',
-                'post_status' => 'any',
-                'numberposts' => 1,
-                'fields' => 'ids',
-                'meta_key' => '_metal_intelligence_operation_id',
-                'meta_value' => $operation_id,
-                'suppress_filters' => true,
-            )
-        );
-        if (!empty($existing_ids)) {
-            $post_id = (int) $existing_ids[0];
-            $updated = $wpdb->update(
-                $table,
-                array('post_id' => $post_id, 'state' => 'created', 'updated_at' => $now),
-                array('operation_id' => $operation_id),
-                array('%d', '%s', '%s'),
-                array('%s')
-            );
-            if ($updated === false) {
-                throw new RuntimeException('Could not reconcile the existing Draft.');
-            }
-            // نگاشت پیش از پاسخ کامیت می‌شود؛ پس عملیات حتی وقتی پست بازیابی‌شده
-            // دیگر Draft نیست (409) هم به همان پست متصل می‌ماند و پاسخ با
-            // خواندن‌های جاری (پس از پایان تراکنش) ساخته می‌شود.
-            if ($wpdb->query('COMMIT') === false) {
-                throw new RuntimeException('Could not commit the recovered Draft result.');
-            }
-            return metal_intelligence_draft_response($operation_id, $post_id, false);
-        }
+        // Reconcile a post created before a prior request failed while saving
+        // its operation mapping. Do not invoke wp_insert_post a second time.
+        $post_id = metal_intelligence_find_orphaned_post($operation_id);
+        $created = false;
 
-        $post_id = wp_insert_post(
-            array(
-                'post_type' => 'post',
-                'post_status' => 'draft',
-                'post_title' => $title,
-                'post_content' => $content,
-                'meta_input' => array(
-                    '_metal_intelligence_operation_id' => $operation_id,
+        if (!$post_id) {
+            $slug = 'mi-' . str_replace('-', '', $operation_id);
+            $post_id = wp_insert_post(
+                array(
+                    'post_type' => 'post',
+                    'post_status' => 'draft',
+                    'post_name' => $slug,
+                    'post_title' => $title,
+                    'post_content' => $content,
+                    'meta_input' => array(
+                        '_metal_intelligence_operation_id' => $operation_id,
+                    ),
                 ),
-            ),
-            true
-        );
-        if (is_wp_error($post_id) || !$post_id) {
-            throw new RuntimeException('WordPress could not create the Draft.');
+                true
+            );
+            if (is_wp_error($post_id) || !$post_id) {
+                throw new RuntimeException('WordPress could not create the Draft.');
+            }
+            $post_id = (int) $post_id;
+            $created = true;
         }
 
+        // Map after wp_insert_post and all synchronous WordPress hooks finish.
+        // If this write fails, retry recovers the committed post by meta/slug.
         $updated = $wpdb->update(
             $table,
-            array('post_id' => (int) $post_id, 'state' => 'created', 'updated_at' => $now),
+            array('post_id' => $post_id, 'state' => 'created', 'updated_at' => $now),
             array('operation_id' => $operation_id),
             array('%d', '%s', '%s'),
             array('%s')
@@ -258,14 +338,16 @@ function metal_intelligence_create_draft(WP_REST_Request $request) {
         if ($updated === false) {
             throw new RuntimeException('Could not persist the Draft operation mapping.');
         }
-        if ($wpdb->query('COMMIT') === false) {
-            throw new RuntimeException('Could not commit the Draft transaction.');
+
+        $saved = metal_intelligence_operation_row($table, $operation_id);
+        if (!$saved || (int) $saved->post_id !== $post_id || $saved->state !== 'created') {
+            throw new RuntimeException('The Draft operation mapping could not be verified.');
         }
 
-        return metal_intelligence_draft_response($operation_id, (int) $post_id, true);
+        return metal_intelligence_draft_response($operation_id, $post_id, $created);
     } catch (Throwable $error) {
-        $wpdb->query('ROLLBACK');
-        // ریشهٔ خطا برای اپراتور ثبت می‌شود؛ پاسخ بدون جزئیات داخلی می‌ماند.
+        // No ROLLBACK: all plugin writes are autocommitted and a successful
+        // wp_insert_post is recovered on retry by its operation meta/deterministic slug.
         error_log(sprintf(
             'metal-intelligence: draft failed operation_id=%s error_type=%s',
             $operation_id,
@@ -276,5 +358,7 @@ function metal_intelligence_create_draft(WP_REST_Request $request) {
             'The Draft operation failed and can be retried with the same operation_id.',
             array('status' => 500)
         );
+    } finally {
+        metal_intelligence_release_operation_lock($lock_name);
     }
 }
