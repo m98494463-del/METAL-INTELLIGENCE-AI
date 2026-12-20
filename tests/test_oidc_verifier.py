@@ -59,7 +59,7 @@ def _signed_test_token(claims):
     )
     size = (_TEST_RSA_N.bit_length() + 7) // 8
     padding_length = size - len(digest_info) - 3
-    encoded = b"\\x00\\x01" + (b"\\xff" * padding_length) + b"\\x00" + digest_info
+    encoded = bytes([0, 1]) + (bytes([255]) * padding_length) + bytes([0]) + digest_info
     signature = pow(int.from_bytes(encoded, "big"), _TEST_RSA_D, _TEST_RSA_N).to_bytes(size, "big")
     return f"{header}.{payload}.{_b64(signature)}"
 
