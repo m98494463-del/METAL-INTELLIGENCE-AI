@@ -226,10 +226,15 @@ class OpenAICompatibleProvider:
     ) -> Sequence[RelationDecision]:
         if not candidates:
             return RelationResults(())
+        excerpt_limited = article.rights_scope == "excerpt_only" or any(
+            candidate.rights_scope == "excerpt_only" for candidate in candidates
+        )
         rights_instruction = (
-            "The source has excerpt-only rights. Use only its supplied approved excerpt; "
-            "do not infer from omitted text. Keep each reason no longer than the source excerpt. "
-            if article.rights_scope == "excerpt_only"
+            "At least one supplied article has excerpt-only rights. Use only the exact "
+            "approved excerpts for those articles; do not infer from omitted text or outside "
+            "context. Keep each relation reason no longer than the shortest approved excerpt "
+            "used to support that relation."
+            if excerpt_limited
             else ""
         )
         payload, usage = self._complete(
