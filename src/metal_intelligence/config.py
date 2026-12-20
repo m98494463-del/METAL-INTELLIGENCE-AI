@@ -116,7 +116,9 @@ class Settings(BaseSettings):
                 price is None or not math.isfinite(price) or not 0 < price <= 1_000_000
                 for price in prices
             ):
-                raise ValueError("AI token pricing must be finite and at most 1000000 USD per million")
+                raise ValueError(
+                    "AI token pricing must be finite and at most 1000000 USD per million"
+                )
             if (
                 self.ai_per_run_spend_limit_usd is None
                 or not math.isfinite(self.ai_per_run_spend_limit_usd)
