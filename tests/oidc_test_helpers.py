@@ -40,6 +40,7 @@ def verified_reviewer_identity(monkeypatch, *, subject: str, audience: str):
         "exp": now + 300,
         "roles": ["reviewer"],
     }
+
     def enc(value):
         return base64.urlsafe_b64encode(
             json.dumps(value, separators=(",", ":")).encode()
