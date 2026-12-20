@@ -76,10 +76,9 @@ def _cost_microusd(
     input_price_per_million_usd: float,
     output_price_per_million_usd: float,
 ) -> int:
-    value = (
-        Decimal(input_tokens) * Decimal(str(input_price_per_million_usd))
-        + Decimal(output_tokens) * Decimal(str(output_price_per_million_usd))
-    )
+    value = Decimal(input_tokens) * Decimal(str(input_price_per_million_usd)) + Decimal(
+        output_tokens
+    ) * Decimal(str(output_price_per_million_usd))
     return int(value.to_integral_value(rounding=ROUND_CEILING))
 
 
@@ -126,8 +125,11 @@ def reserve_ai_usage(
                 AiUsageEvent.status == "reserved",
                 AiUsageEvent.lease_expires_at <= now,
             ).update(
-                {AiUsageEvent.status: "uncertain", AiUsageEvent.settled_at: now,
-                 AiUsageEvent.error_code: "reservation_lease_expired"},
+                {
+                    AiUsageEvent.status: "uncertain",
+                    AiUsageEvent.settled_at: now,
+                    AiUsageEvent.error_code: "reservation_lease_expired",
+                },
                 synchronize_session=False,
             )
 
@@ -135,27 +137,39 @@ def reserve_ai_usage(
                 (AiUsageEvent.status == "completed", AiUsageEvent.actual_cost_microusd),
                 else_=AiUsageEvent.reserved_cost_microusd,
             )
-            run_spend = session.scalar(
-                select(func.coalesce(func.sum(cost_expr), 0)).where(
-                    AiUsageEvent.run_id == run_id,
+            run_spend = (
+                session.scalar(
+                    select(func.coalesce(func.sum(cost_expr), 0)).where(
+                        AiUsageEvent.run_id == run_id,
+                    )
                 )
-            ) or 0
-            rolling_spend = session.scalar(
-                select(func.coalesce(func.sum(cost_expr), 0)).where(
-                    AiUsageEvent.created_at >= rolling_cutoff
+                or 0
+            )
+            rolling_spend = (
+                session.scalar(
+                    select(func.coalesce(func.sum(cost_expr), 0)).where(
+                        AiUsageEvent.created_at >= rolling_cutoff
+                    )
                 )
-            ) or 0
-            recent_requests = session.scalar(
-                select(func.coalesce(func.sum(AiUsageEvent.request_count), 0)).where(
-                    AiUsageEvent.created_at >= minute_cutoff
+                or 0
+            )
+            recent_requests = (
+                session.scalar(
+                    select(func.coalesce(func.sum(AiUsageEvent.request_count), 0)).where(
+                        AiUsageEvent.created_at >= minute_cutoff
+                    )
                 )
-            ) or 0
-            active_requests = session.scalar(
-                select(func.coalesce(func.sum(AiUsageEvent.request_count), 0)).where(
-                    AiUsageEvent.status == "reserved",
-                    AiUsageEvent.lease_expires_at > now,
+                or 0
+            )
+            active_requests = (
+                session.scalar(
+                    select(func.coalesce(func.sum(AiUsageEvent.request_count), 0)).where(
+                        AiUsageEvent.status == "reserved",
+                        AiUsageEvent.lease_expires_at > now,
+                    )
                 )
-            ) or 0
+                or 0
+            )
 
             if recent_requests + request_count > policy.max_requests_per_minute:
                 logger.error("External AI request blocked: rate limit reached")
@@ -169,15 +183,11 @@ def reserve_ai_usage(
             if rolling_spend + reserved_cost > _microusd(policy.rolling_spend_limit_usd):
                 logger.error("External AI request blocked: rolling spend ceiling reached")
                 raise AiBudgetError("AI rolling spend ceiling exceeded")
-            if (run_spend + reserved_cost) * 100 >= _microusd(
-                policy.per_run_spend_limit_usd
-            ) * 80:
+            if (run_spend + reserved_cost) * 100 >= _microusd(policy.per_run_spend_limit_usd) * 80:
                 logger.warning(
                     "External AI per-run spend has reached at least 80 percent of its ceiling"
                 )
-            if (rolling_spend + reserved_cost) * 100 >= _microusd(
-                policy.rolling_spend_limit_usd
-            ) * 80:
+            if (rolling_spend + reserved_cost) * 100 >= _microusd(policy.rolling_spend_limit_usd) * 80:
                 logger.warning(
                     "External AI rolling spend has reached at least 80 percent of its ceiling"
                 )
