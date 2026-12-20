@@ -138,7 +138,8 @@ def test_analysis_and_relations_are_separate_and_idempotent():
             relations = session.scalars(select(ArticleRelation)).all()
             assert len(relations) == 1
             assert {relations[0].article_id, relations[0].related_article_id} == {
-                first.id, second.id
+                first.id,
+                second.id,
             }
             assert session.get(Article, first.id).review_status == "pending"
 
@@ -230,10 +231,13 @@ def test_relation_candidates_are_bounded_and_never_include_full_text():
             len(candidate.excerpt) < len(long_candidate_body)
             for candidate in provider.last_candidates
         )
-        assert sum(
-            len(candidate.title or "") + len(candidate.excerpt)
-            for candidate in provider.last_candidates
-        ) <= 10_000
+        assert (
+            sum(
+                len(candidate.title or "") + len(candidate.excerpt)
+                for candidate in provider.last_candidates
+            )
+            <= 10_000
+        )
     finally:
         engine.dispose()
 
@@ -367,9 +371,11 @@ def test_provider_contract_rejects_non_json_data_and_invalid_relations():
         confidence=0.5,
     )
     with pytest.raises(AiProviderError):
-        validate_relation_decisions((relation,), article=RelationContext(
-            article.article_id, article.title, article.text
-        ), candidates=(candidate,))
+        validate_relation_decisions(
+            (relation,),
+            article=RelationContext(article.article_id, article.title, article.text),
+            candidates=(candidate,),
+        )
 
 
 def test_batch_limit_and_provider_identity_are_validated():
