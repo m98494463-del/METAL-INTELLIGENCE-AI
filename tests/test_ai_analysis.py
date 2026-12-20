@@ -10,6 +10,8 @@ from sqlalchemy.orm import sessionmaker
 from metal_intelligence.ai import (
     AiAnalysisResult,
     AiProviderError,
+    AiTokenUsage,
+    RelationResults,
     ArticleContext,
     MockAiProvider,
     RelationContext,
@@ -19,6 +21,12 @@ from metal_intelligence.ai import (
 )
 from metal_intelligence.db.base import Base
 from metal_intelligence.models import Article, ArticleAnalysis, ArticleRelation, Reviewer, Source
+from metal_intelligence.security.oidc import VerifiedOIDCClaims
+from metal_intelligence.services.ai_budget import AiBudgetPolicy
+from metal_intelligence.services.reviews import (
+    VerifiedReviewerIdentity,
+    approve_article_excerpt,
+)
 from metal_intelligence.services.ai_analysis import (
     AiAnalysisError,
     analyze_article,
@@ -30,6 +38,23 @@ def _factory():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
     return engine, sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+def _budget_policy(**overrides):
+    values = {
+        "max_input_tokens": 1000,
+        "max_output_tokens": 1000,
+        "max_requests_per_minute": 30,
+        "max_concurrent_requests": 4,
+        "per_run_spend_limit_usd": 0.10,
+        "rolling_spend_limit_usd": 1.00,
+        "rolling_window_days": 30,
+        "input_price_per_million_usd": 0.15,
+        "output_price_per_million_usd": 0.60,
+        "lease_seconds": 120,
+    }
+    values.update(overrides)
+    return AiBudgetPolicy(**values)
 
 
 def _add_article(factory, url: str, title: str, text: str) -> Article:
@@ -73,26 +98,32 @@ class _CountingProvider:
             callback()
         if self.fail:
             raise RuntimeError("private-provider-payload")
+        excerpt_only = article.rights_scope == "excerpt_only"
         return AiAnalysisResult(
-            summary="structured summary",
-            translated_title="translated title",
-            translated_text="translated text",
-            extracted_data={"facts": [{"name": "metal", "value": "copper"}]},
+            summary="bounded summary",
+            translated_title=None if excerpt_only else "translated title",
+            translated_text=article.text if excerpt_only else "translated text",
+            extracted_data={"metal": "copper"},
+            usage=AiTokenUsage(input_tokens=200, output_tokens=100),
         )
 
     def find_relations(self, article, candidates):
         self.relation_calls += 1
         self.last_relation_article = article
         self.last_candidates = tuple(candidates)
+        usage = AiTokenUsage(input_tokens=100, output_tokens=50) if candidates else None
         if self.relation_target is None:
-            return ()
-        return (
-            RelationDecision(
-                target_id=self.relation_target,
-                relation_type="related",
-                confidence=0.75,
-                reason="test-relation",
+            return RelationResults((), usage=usage)
+        return RelationResults(
+            (
+                RelationDecision(
+                    target_id=self.relation_target,
+                    relation_type="related",
+                    confidence=0.75,
+                    reason="test-relation",
+                ),
             ),
+            usage=usage,
         )
 
 
@@ -406,10 +437,10 @@ def test_ai_migration_is_single_child_of_queue_revision():
     config = Config()
     config.set_main_option("script_location", str(root / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261220_0006"]
-    revision = scripts.get_revision("20261220_0006")
+    assert scripts.get_heads() == ["20261220_0008"]
+    revision = scripts.get_revision("20261220_0008")
     assert revision is not None
-    assert revision.down_revision == "20261219_0005"
+    assert revision.down_revision == "20261220_0007"
 
 
 def _approve_article(factory, article_id, legal_basis):
@@ -458,7 +489,7 @@ def test_external_provider_requires_human_approval_and_full_text_legal_basis():
         _approve_article(factory, excerpt_only.id, "excerpt_only")
         with pytest.raises(AiAnalysisError) as error:
             analyze_article(factory, excerpt_only.id, provider)
-        assert error.value.error_type == "ExcerptOnlyBlocksFullTextExternalAI"
+        assert error.value.error_type == "ApprovedExcerptMissingOrStale"
         assert provider.analysis_calls == 0
     finally:
         engine.dispose()
@@ -495,7 +526,7 @@ def test_external_provider_candidates_must_be_approved_and_legally_cleared():
 
         provider = _CountingProvider()
         provider.sends_data_externally = True
-        analyze_article(factory, primary.id, provider)
+        analyze_article(factory, primary.id, provider, budget_policy=_budget_policy())
 
         candidate_ids = {candidate.article_id for candidate in provider.last_candidates}
         assert candidate_ids == {approved_candidate.id}
@@ -531,5 +562,68 @@ def test_relation_candidates_are_ranked_by_keyword_overlap_not_recency_alone():
         analyze_article(factory, primary.id, provider)
 
         assert [candidate.article_id for candidate in provider.last_candidates] == [relevant.id]
+    finally:
+        engine.dispose()
+
+
+
+def test_excerpt_only_external_ai_receives_only_reviewed_range_and_publishes_no_full_text():
+    engine, factory = _factory()
+    try:
+        original = (
+            "PRIVATE_LEAD_NOT_APPROVED. "
+            "APPROVED_EXCERPT_START Copper supply is tightening at smelters. "
+            "Copper treatment charges continue to fall. "
+            "PRIVATE_TAIL_NOT_APPROVED."
+        )
+        article = _add_article(
+            factory,
+            "https://news.example/excerpt-rights",
+            "PRIVATE ORIGINAL TITLE",
+            original,
+        )
+        _approve_article(factory, article.id, "excerpt_only")
+        start = original.index("APPROVED_EXCERPT_START")
+        end = original.index("PRIVATE_TAIL_NOT_APPROVED")
+        excerpt = original[start:end].strip()
+        # The approved range is exact source text; offsets exclude the boundary whitespace.
+        source_start = original.index(excerpt)
+        source_end = source_start + len(excerpt)
+        identity = VerifiedReviewerIdentity.from_verified_claims(
+            VerifiedOIDCClaims(
+                issuer="https://identity.example.test",
+                subject="reviewer-excerpt",
+                audience="metal-intelligence-test",
+                roles=("reviewer",),
+            )
+        )
+        approval = approve_article_excerpt(
+            factory,
+            article_id=article.id,
+            identity=identity,
+            excerpt=excerpt,
+            source_start=source_start,
+            source_end=source_end,
+        )
+        assert approval.source_start == source_start
+
+        provider = _CountingProvider()
+        provider.sends_data_externally = True
+        analyze_article(
+            factory, article.id, provider, budget_policy=_budget_policy(), run_id=uuid4()
+        )
+
+        assert provider.last_article.text == excerpt
+        assert provider.last_article.rights_scope == "excerpt_only"
+        assert provider.last_article.title is None
+        assert "PRIVATE_LEAD_NOT_APPROVED" not in provider.last_article.text
+        assert "PRIVATE_TAIL_NOT_APPROVED" not in provider.last_article.text
+        assert len(provider.last_article.text) <= len(excerpt)
+        assert provider.last_relation_article.title is None
+        with factory() as session:
+            stored = session.get(Article, article.id)
+            assert stored.approved_excerpt == excerpt
+            assert stored.excerpt_source_hash is not None
+            assert session.get(ArticleAnalysis, article.id) is not None
     finally:
         engine.dispose()
