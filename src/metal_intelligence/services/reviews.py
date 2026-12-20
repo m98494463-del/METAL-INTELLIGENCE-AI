@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -210,3 +211,93 @@ def decide_article_review(
             )
 
     return result
+
+
+
+@dataclass(frozen=True)
+class ExcerptApprovalResult:
+    article_id: uuid.UUID
+    reviewer_id: uuid.UUID
+    approved_at: datetime
+    source_start: int
+    source_end: int
+
+
+def approve_article_excerpt(
+    session_factory: sessionmaker[Session],
+    *,
+    article_id: uuid.UUID,
+    identity: VerifiedReviewerIdentity,
+    excerpt: str,
+    source_start: int,
+    source_end: int,
+) -> ExcerptApprovalResult:
+    """Approve an exact source range for articles reviewed under excerpt_only."""
+    from metal_intelligence.security.excerpts import MAX_APPROVED_EXCERPT_CHARS
+
+    if not identity.verified:
+        raise UnknownReviewerError("A cryptographically verified reviewer identity is required.")
+    if not isinstance(excerpt, str) or not excerpt.strip():
+        raise ValueError("approved excerpt cannot be empty")
+    if len(excerpt) > MAX_APPROVED_EXCERPT_CHARS:
+        raise ValueError("approved excerpt exceeds the 10000-character limit")
+    if (
+        isinstance(source_start, bool)
+        or not isinstance(source_start, int)
+        or isinstance(source_end, bool)
+        or not isinstance(source_end, int)
+        or source_start < 0
+        or source_end <= source_start
+    ):
+        raise ValueError("excerpt source offsets are invalid")
+    if source_end - source_start != len(excerpt):
+        raise ValueError("excerpt must exactly match the selected source range")
+
+    normalized_issuer = identity.issuer.strip()
+    normalized_subject = identity.subject.strip()
+    if not normalized_issuer or not normalized_subject:
+        raise ValueError("verified reviewer identity requires issuer and subject")
+
+    approved_at = datetime.now(UTC)
+    with session_factory() as session:
+        with session.begin():
+            reviewer = session.scalar(
+                select(Reviewer).where(
+                    Reviewer.identity_provider == normalized_issuer,
+                    Reviewer.subject == normalized_subject,
+                    Reviewer.is_active.is_(True),
+                )
+            )
+            if reviewer is None:
+                raise UnknownReviewerError("No active reviewer matches the verified identity.")
+            article = session.scalar(
+                select(Article).where(Article.id == article_id).with_for_update()
+            )
+            if article is None:
+                raise ArticleNotFoundError("Article was not found.")
+            if (
+                article.status != "extracted"
+                or article.review_status != "approved"
+                or article.legal_basis != "excerpt_only"
+            ):
+                raise ArticleNotReviewableError(
+                    "Excerpt approval requires an approved excerpt_only article."
+                )
+            source_text = article.extracted_text or ""
+            if source_end > len(source_text) or source_text[source_start:source_end] != excerpt:
+                raise ValueError("approved excerpt must be an exact contiguous source passage")
+            article.approved_excerpt = excerpt
+            article.excerpt_source_url = article.url
+            article.excerpt_start_offset = source_start
+            article.excerpt_end_offset = source_end
+            article.excerpt_reviewed_by = reviewer.id
+            article.excerpt_reviewed_at = approved_at
+            article.excerpt_source_hash = hashlib.sha256(source_text.encode("utf-8")).hexdigest()
+            session.flush()
+            return ExcerptApprovalResult(
+                article_id=article.id,
+                reviewer_id=reviewer.id,
+                approved_at=approved_at,
+                source_start=source_start,
+                source_end=source_end,
+            )
