@@ -10,11 +10,17 @@ depends_on = None
 
 def upgrade() -> None:
     op.add_column("articles", sa.Column("approved_excerpt", sa.Text(), nullable=True))
-    op.add_column("articles", sa.Column("excerpt_source_url", sa.String(length=2048), nullable=True))
+    op.add_column(
+        "articles", sa.Column("excerpt_source_url", sa.String(length=2048), nullable=True)
+    )
     op.add_column("articles", sa.Column("excerpt_start_offset", sa.Integer(), nullable=True))
     op.add_column("articles", sa.Column("excerpt_end_offset", sa.Integer(), nullable=True))
-    op.add_column("articles", sa.Column("excerpt_reviewed_by", sa.Uuid(as_uuid=True), nullable=True))
-    op.add_column("articles", sa.Column("excerpt_reviewed_at", sa.DateTime(timezone=True), nullable=True))
+    op.add_column(
+        "articles", sa.Column("excerpt_reviewed_by", sa.Uuid(as_uuid=True), nullable=True)
+    )
+    op.add_column(
+        "articles", sa.Column("excerpt_reviewed_at", sa.DateTime(timezone=True), nullable=True)
+    )
     op.add_column("articles", sa.Column("excerpt_source_hash", sa.String(length=64), nullable=True))
     op.create_foreign_key(
         op.f("fk_articles_excerpt_reviewed_by_reviewers"),
@@ -42,7 +48,9 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_constraint(op.f("ck_articles_article_excerpt_attribution"), "articles", type_="check")
-    op.drop_constraint(op.f("fk_articles_excerpt_reviewed_by_reviewers"), "articles", type_="foreignkey")
+    op.drop_constraint(
+        op.f("fk_articles_excerpt_reviewed_by_reviewers"), "articles", type_="foreignkey"
+    )
     op.drop_column("articles", "excerpt_source_hash")
     op.drop_column("articles", "excerpt_reviewed_at")
     op.drop_column("articles", "excerpt_reviewed_by")
