@@ -271,7 +271,7 @@ Provider خارجی نیازمند قیمت ورودی و خروجی به ازا
 
 ### عملیات و پاسخ به رخداد
 
-- پیش از فعال‌سازی، اجرای migration تا revision 20261220_0008 و بررسی وجود جدول‌های ai_provider_controls و ai_usage_events اجباری است.
+- پیش از فعال‌سازی، اجرای migration تا revision 20261220_0009 و بررسی وجود جدول‌های ai_provider_controls و ai_usage_events اجباری است.
 - کلید AI و credentialهای OIDC را فقط در secret manager قرار دهید؛ token بازبین کوتاه‌عمر است و نباید در آرگومان command یا log قرار گیرد.
 - در رخداد افشای کلید، ابتدا provider را به mock تغییر دهید یا provider خارجی را از deployment بردارید، سپس کلید را در پنل provider revoke/rotate کنید و دسترسی OIDC بازبین مشکوک را غیرفعال کنید.
 - رویدادهای uncertain در ai_usage_events را پیش از بازگشت به ترافیک بررسی کنید. هزینهٔ رزروشدهٔ آن‌ها عمداً در سقف rolling باقی می‌ماند؛ آن را دستی پاک یا صفر نکنید مگر با تطبیق billing واقعی provider.
