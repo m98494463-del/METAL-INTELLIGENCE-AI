@@ -144,3 +144,19 @@ def test_oidc_rejects_non_finite_numeric_date_claims(monkeypatch):
         verifier.verify(_token(_claims(exp=float("inf"))))
     with pytest.raises(OIDCVerificationError, match="IssuedAt"):
         verifier.verify(_token(_claims(iat=float("nan"))))
+
+
+
+def test_verified_claims_cannot_be_forged_with_public_dataclass_constructor():
+    from metal_intelligence.security.oidc import VerifiedOIDCClaims
+    from metal_intelligence.services.reviews import VerifiedReviewerIdentity
+
+    fabricated = VerifiedOIDCClaims(
+        issuer="https://identity.example.test",
+        subject="attacker",
+        audience="metal-intelligence-cli",
+        roles=("reviewer",),
+    )
+    assert fabricated.is_verified is False
+    with pytest.raises(ValueError, match="verified OIDC claims"):
+        VerifiedReviewerIdentity.from_verified_claims(fabricated)
