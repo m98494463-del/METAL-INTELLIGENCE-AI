@@ -41,10 +41,12 @@ class Settings(BaseSettings):
     worker_retry_base_seconds: int = 30
     worker_retry_max_seconds: int = 3600
 
-    # Only the offline contract mock is enabled in this stage.  Real providers
-    # must be added behind AiProvider without weakening this boundary.
-    ai_provider: Literal["mock"] = "mock"
+    ai_provider: Literal["mock", "openai-compatible"] = "mock"
     ai_model: str = "mock-v1"
+    ai_api_key: SecretStr | None = None
+    ai_base_url: str = "https://api.openai.com/v1"
+    ai_timeout_seconds: float = 45.0
+    ai_max_output_tokens: int = 4096
 
     @field_validator("ai_model")
     @classmethod
@@ -52,6 +54,38 @@ class Settings(BaseSettings):
         if not value or len(value) > 100 or any(ord(char) < 32 for char in value):
             raise ValueError("ai_model must be a non-empty safe identifier")
         return value
+
+    @field_validator("ai_base_url")
+    @classmethod
+    def validate_ai_base_url(cls, value: str) -> str:
+        try:
+            parts = urlsplit(value.strip())
+            _ = parts.port
+        except ValueError as exc:
+            raise ValueError("ai_base_url is invalid") from exc
+        if (
+            parts.scheme != "https"
+            or not parts.netloc
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+            or parts.query
+            or parts.fragment
+        ):
+            raise ValueError("ai_base_url must be HTTPS without credentials or query")
+        return urlunsplit(("https", parts.netloc, parts.path.rstrip("/"), "", ""))
+
+    @model_validator(mode="after")
+    def validate_ai_configuration(self) -> Settings:
+        if self.ai_provider == "openai-compatible" and (
+            self.ai_api_key is None or not self.ai_api_key.get_secret_value()
+        ):
+            raise ValueError("ai_api_key is required for openai-compatible provider")
+        if not 1 <= self.ai_timeout_seconds <= 120:
+            raise ValueError("ai_timeout_seconds must be between 1 and 120")
+        if not 64 <= self.ai_max_output_tokens <= 16384:
+            raise ValueError("ai_max_output_tokens must be between 64 and 16384")
+        return self
 
     @field_validator("wordpress_base_url")
     @classmethod
