@@ -256,7 +256,12 @@ def _candidate_contexts(
                 (
                     overlap,
                     position,
-                    RelationContext(article_id=row.id, title=title, excerpt=excerpt),
+                    RelationContext(
+                        article_id=row.id,
+                        title=title,
+                        excerpt=excerpt,
+                        rights_scope="excerpt_only" if excerpt_only else "full_text",
+                    ),
                 )
             )
 
@@ -274,6 +279,7 @@ def _candidate_contexts(
                 article_id=candidate.article_id,
                 title=candidate.title,
                 excerpt=excerpt,
+                rights_scope=candidate.rights_scope,
             )
         )
         remaining -= len(candidate.title or "") + len(excerpt) + 16
