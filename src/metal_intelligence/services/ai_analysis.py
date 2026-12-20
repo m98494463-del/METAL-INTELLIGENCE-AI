@@ -584,6 +584,7 @@ def analyze_articles(
                     analysis is None
                     or analysis.status != "completed"
                     or analysis.input_hash != expected_hash
+                    or analysis.relation_count != _owned_relation_count(session, article.id)
                 ):
                     article_ids.append(article.id)
                     if limit is not None and len(article_ids) >= limit:
