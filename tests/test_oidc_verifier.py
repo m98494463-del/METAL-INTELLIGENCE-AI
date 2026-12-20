@@ -96,9 +96,7 @@ def test_oidc_checks_nonce_and_authorized_party(monkeypatch):
     with pytest.raises(OIDCVerificationError, match="NonceMismatch"):
         verifier.verify(_token(_claims(nonce="wrong")), expected_nonce="expected")
     with pytest.raises(OIDCVerificationError, match="AuthorizedPartyMismatch"):
-        verifier.verify(
-            _token(_claims(aud=["metal-intelligence-cli", "other"], azp="other"))
-        )
+        verifier.verify(_token(_claims(aud=["metal-intelligence-cli", "other"], azp="other")))
 
 
 def test_oidc_rejects_algorithm_confusion_before_network_fetch(monkeypatch):
@@ -119,7 +117,6 @@ def test_oidc_rejects_short_rsa_keys_and_malformed_base64url():
     assert oidc._verify_rs256(b"payload", b"signature", tiny) is False
     with pytest.raises(OIDCVerificationError, match="InvalidToken"):
         oidc._b64url("bad+base64")
-
 
 
 def test_oidc_rejects_jwks_uri_outside_the_issuer_origin(monkeypatch):
@@ -144,7 +141,6 @@ def test_oidc_rejects_non_finite_numeric_date_claims(monkeypatch):
         verifier.verify(_token(_claims(exp=float("inf"))))
     with pytest.raises(OIDCVerificationError, match="IssuedAt"):
         verifier.verify(_token(_claims(iat=float("nan"))))
-
 
 
 def test_verified_claims_cannot_be_forged_with_public_dataclass_constructor():
