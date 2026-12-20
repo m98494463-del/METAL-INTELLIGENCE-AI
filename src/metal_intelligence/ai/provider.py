@@ -37,6 +37,7 @@ class ArticleContext:
     title: str | None
     text: str
     url: str
+    rights_scope: str = "full_text"
 
 
 @dataclass(frozen=True, slots=True)
