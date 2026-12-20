@@ -9,6 +9,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import re
 import threading
 import time
@@ -108,6 +109,8 @@ def _fetch_json(url: str, timeout: float, maximum: int) -> dict[str, Any]:
 
 def _int_claim(value: object) -> int | float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
         return None
     return value
 
@@ -242,7 +245,7 @@ class OIDCVerifier:
         ):
             raise OIDCVerificationError("UnsupportedTokenAlgorithm")
         kid = header.get("kid")
-        if not isinstance(kid, str) or not kid:
+        if not isinstance(kid, str) or not kid or len(kid) > 256:
             raise OIDCVerificationError("UnknownSigningKey")
         keys = self._load_keys()
         jwk = keys.get(kid)
