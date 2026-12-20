@@ -55,6 +55,7 @@ class OpenAICompatibleProvider:
         model: str,
         timeout_seconds: float = 45.0,
         max_output_tokens: int = 4096,
+        max_input_tokens: int = 12_000,
     ) -> None:
         if not api_key or not api_key.strip() or any(ord(char) < 32 for char in api_key):
             raise ValueError("AI API key is required")
@@ -100,6 +101,13 @@ class OpenAICompatibleProvider:
         self.model = model
         self.timeout_seconds = timeout_seconds
         self.max_output_tokens = max_output_tokens
+        if (
+            isinstance(max_input_tokens, bool)
+            or not isinstance(max_input_tokens, int)
+            or not 256 <= max_input_tokens <= 100_000
+        ):
+            raise ValueError("AI max input tokens must be between 256 and 100000")
+        self.max_input_tokens = max_input_tokens
 
     def _complete(self, system_prompt: str, user_payload: dict) -> tuple[dict, AiTokenUsage]:
         body = json.dumps(
@@ -119,6 +127,10 @@ class OpenAICompatibleProvider:
             ensure_ascii=False,
             separators=(",", ":"),
         ).encode("utf-8")
+        # UTF-8 bytes are a conservative upper bound for ordinary tokenizer
+        # token counts; reject before any billable request if the body is too large.
+        if len(body) > self.max_input_tokens:
+            raise AiProviderError("ProviderInputTooLarge")
         request = urllib.request.Request(
             self._endpoint,
             data=body,
