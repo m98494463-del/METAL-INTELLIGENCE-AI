@@ -18,7 +18,7 @@ from metal_intelligence.ai import (
     validate_relation_decisions,
 )
 from metal_intelligence.db.base import Base
-from metal_intelligence.models import Article, ArticleAnalysis, ArticleRelation, Source
+from metal_intelligence.models import Article, ArticleAnalysis, ArticleRelation, Reviewer, Source
 from metal_intelligence.services.ai_analysis import (
     AiAnalysisError,
     analyze_article,
@@ -53,6 +53,7 @@ def _add_article(factory, url: str, title: str, text: str) -> Article:
 class _CountingProvider:
     name = "test-provider"
     model = "test-model-v1"
+    sends_data_externally = False
 
     def __init__(self, *, on_analyze=None, fail=False, relation_target=None):
         self.on_analyze = on_analyze
@@ -409,3 +410,96 @@ def test_ai_migration_is_single_child_of_queue_revision():
     revision = scripts.get_revision("20261220_0006")
     assert revision is not None
     assert revision.down_revision == "20261219_0005"
+
+
+def _approve_article(factory, article_id, legal_basis):
+    from datetime import UTC, datetime
+
+    with factory() as session:
+        reviewer = Reviewer(
+            identity_provider="https://identity.example.test",
+            subject=f"reviewer-{uuid4()}",
+            display_name="External AI reviewer",
+        )
+        session.add(reviewer)
+        session.flush()
+        article = session.get(Article, article_id)
+        article.review_status = "approved"
+        article.reviewed_by = reviewer.id
+        article.reviewed_at = datetime.now(UTC)
+        article.legal_basis = legal_basis
+        session.commit()
+
+
+def test_external_provider_requires_human_approval_and_full_text_legal_basis():
+    engine, factory = _factory()
+    try:
+        pending = _add_article(
+            factory,
+            "https://news.example/pending",
+            "Copper pending",
+            "Copper demand is rising.",
+        )
+        provider = _CountingProvider()
+        provider.sends_data_externally = True
+
+        with pytest.raises(AiAnalysisError) as error:
+            analyze_article(factory, pending.id, provider)
+        assert error.value.error_type == "ArticleNotApprovedForExternalAI"
+        assert provider.analysis_calls == 0
+        assert provider.relation_calls == 0
+
+        excerpt_only = _add_article(
+            factory,
+            "https://news.example/excerpt",
+            "Copper excerpt",
+            "Copper supply is constrained.",
+        )
+        _approve_article(factory, excerpt_only.id, "excerpt_only")
+        with pytest.raises(AiAnalysisError) as error:
+            analyze_article(factory, excerpt_only.id, provider)
+        assert error.value.error_type == "ExcerptOnlyBlocksFullTextExternalAI"
+        assert provider.analysis_calls == 0
+    finally:
+        engine.dispose()
+
+
+def test_external_provider_candidates_must_be_approved_and_legally_cleared():
+    engine, factory = _factory()
+    try:
+        primary = _add_article(
+            factory, "https://news.example/primary", "Copper primary", "Copper demand rose."
+        )
+        approved_candidate = _add_article(
+            factory,
+            "https://news.example/approved",
+            "Copper approved",
+            "Copper mining output rose.",
+        )
+        pending_candidate = _add_article(
+            factory,
+            "https://news.example/pending",
+            "Copper pending",
+            "Copper demand changed.",
+        )
+        excerpt_candidate = _add_article(
+            factory,
+            "https://news.example/excerpt",
+            "Copper excerpt",
+            "Copper supply changed.",
+        )
+
+        _approve_article(factory, primary.id, "licensed")
+        _approve_article(factory, approved_candidate.id, "permission")
+        _approve_article(factory, excerpt_candidate.id, "excerpt_only")
+
+        provider = _CountingProvider()
+        provider.sends_data_externally = True
+        analyze_article(factory, primary.id, provider)
+
+        candidate_ids = {candidate.article_id for candidate in provider.last_candidates}
+        assert candidate_ids == {approved_candidate.id}
+        assert pending_candidate.id not in candidate_ids
+        assert excerpt_candidate.id not in candidate_ids
+    finally:
+        engine.dispose()
