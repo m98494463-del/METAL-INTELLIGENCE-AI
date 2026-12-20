@@ -122,3 +122,55 @@ class ArticleRelation(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+
+class AiProviderControl(Base):
+    """Database row lock serializing distributed request-budget reservations."""
+
+    __tablename__ = "ai_provider_controls"
+
+    provider_name: Mapped[str] = mapped_column(String(50), primary_key=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class AiUsageEvent(Base):
+    """Redacted, durable token/cost ledger; article content is never stored here."""
+
+    __tablename__ = "ai_usage_events"
+    __table_args__ = (
+        Index("ix_ai_usage_events_run_created", "run_id", "created_at"),
+        Index("ix_ai_usage_events_status_lease", "status", "lease_expires_at"),
+        CheckConstraint(
+            "status IN ('reserved', 'completed', 'uncertain')",
+            name="ai_usage_status_valid",
+        ),
+        CheckConstraint("request_count >= 1 AND request_count <= 2", name="ai_usage_request_count"),
+        CheckConstraint("reserved_cost_microusd >= 0", name="ai_usage_reserved_cost"),
+        CheckConstraint(
+            "actual_cost_microusd IS NULL OR actual_cost_microusd >= 0",
+            name="ai_usage_actual_cost",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    article_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("articles.id", ondelete="SET NULL"), nullable=True
+    )
+    provider: Mapped[str] = mapped_column(String(50), nullable=False)
+    model: Mapped[str] = mapped_column(String(100), nullable=False)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="reserved")
+    request_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    reserved_cost_microusd: Mapped[int] = mapped_column(Integer, nullable=False)
+    actual_cost_microusd: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    lease_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
