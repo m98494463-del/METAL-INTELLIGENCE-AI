@@ -1,12 +1,14 @@
 """Provider-neutral contracts for article intelligence.
 
-The mock provider is deliberately rule-based and deterministic.  It is a
-contract/test double, not a claim of real translation or AI understanding.
+Article analysis and relation discovery are deliberately separate operations.
+Only the article being analyzed is sent as full (bounded) text. Relation
+discovery receives short excerpts for a bounded set of candidates.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -20,7 +22,7 @@ _MAX_TRANSLATED_TITLE_LENGTH = 500
 _MAX_TRANSLATED_TEXT_LENGTH = 2_000_000
 _MAX_EXTRACTED_JSON_LENGTH = 1_000_000
 _MAX_REASON_LENGTH = 1_000
-_MAX_MOCK_RELATIONS = 20
+_MAX_RELATION_DECISIONS = 20
 
 
 class AiProviderError(RuntimeError):
@@ -29,10 +31,21 @@ class AiProviderError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class ArticleContext:
+    """Bounded primary-article input used for summary/translation/data extraction."""
+
     article_id: UUID
     title: str | None
     text: str
     url: str
+
+
+@dataclass(frozen=True, slots=True)
+class RelationContext:
+    """Small, non-full-text context used only for relation discovery."""
+
+    article_id: UUID
+    title: str | None
+    excerpt: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,19 +62,22 @@ class AiAnalysisResult:
     translated_title: str | None
     translated_text: str | None
     extracted_data: dict[str, Any]
-    relations: tuple[RelationDecision, ...] = ()
 
 
 class AiProvider(Protocol):
     name: str
     model: str
 
-    def analyze(
+    def analyze(self, article: ArticleContext) -> AiAnalysisResult:
+        """Summarize, translate, and extract structured data for one article."""
+        ...
+
+    def find_relations(
         self,
-        article: ArticleContext,
-        candidates: Sequence[ArticleContext],
-    ) -> AiAnalysisResult:
-        """Analyze one article and return validated, structured output."""
+        article: RelationContext,
+        candidates: Sequence[RelationContext],
+    ) -> Sequence[RelationDecision]:
+        """Find relations against bounded title/excerpt candidate contexts."""
         ...
 
 
@@ -87,7 +103,7 @@ _STOPWORDS = {
 
 
 def _keywords(text: str) -> list[str]:
-    words = re.findall(r"[\w-]{4,}", text.lower(), flags=re.UNICODE)
+    words = re.findall(r"[\\w-]{4,}", text.lower(), flags=re.UNICODE)
     return list(dict.fromkeys(word for word in words if word not in _STOPWORDS))
 
 
@@ -96,12 +112,7 @@ def _clip(value: str, maximum: int) -> str:
 
 
 class MockAiProvider:
-    """Deterministic, offline provider used for development and CI.
-
-    Translation fields are explicitly prefixed with ``[mock-fa]``; they must
-    never be presented as a real translation.  Relations are based only on
-    shared keywords and are suitable for testing persistence, not quality.
-    """
+    """Deterministic offline contract test double, not a real AI provider."""
 
     name = "mock"
 
@@ -110,30 +121,8 @@ class MockAiProvider:
             raise ValueError("model must be a non-empty safe identifier")
         self.model = model
 
-    def analyze(
-        self,
-        article: ArticleContext,
-        candidates: Sequence[ArticleContext],
-    ) -> AiAnalysisResult:
+    def analyze(self, article: ArticleContext) -> AiAnalysisResult:
         keywords = _keywords(article.text)
-        relations: list[RelationDecision] = []
-        for candidate in candidates:
-            if candidate.article_id == article.article_id:
-                continue
-            shared = set(keywords).intersection(_keywords(candidate.text))
-            if not shared:
-                continue
-            relations.append(
-                RelationDecision(
-                    target_id=candidate.article_id,
-                    relation_type="related",
-                    confidence=min(0.9, 0.4 + 0.1 * len(shared)),
-                    reason="mock-shared-keywords",
-                )
-            )
-            if len(relations) >= _MAX_MOCK_RELATIONS:
-                break
-
         source_text = article.text or article.title or "No article text"
         return AiAnalysisResult(
             summary=_clip(f"[mock] {source_text}", _MAX_SUMMARY_LENGTH),
@@ -147,23 +136,45 @@ class MockAiProvider:
                 "facts": [{"name": "source_url", "value": article.url}],
                 "keywords": keywords[:20],
             },
-            relations=tuple(relations),
         )
+
+    def find_relations(
+        self,
+        article: RelationContext,
+        candidates: Sequence[RelationContext],
+    ) -> Sequence[RelationDecision]:
+        article_keywords = set(_keywords(f"{article.title or ''} {article.excerpt}"))
+        relations: list[RelationDecision] = []
+        for candidate in candidates:
+            if candidate.article_id == article.article_id:
+                continue
+            shared = article_keywords.intersection(
+                _keywords(f"{candidate.title or ''} {candidate.excerpt}")
+            )
+            if not shared:
+                continue
+            relations.append(
+                RelationDecision(
+                    target_id=candidate.article_id,
+                    relation_type="related",
+                    confidence=min(0.9, 0.4 + 0.1 * len(shared)),
+                    reason="mock-shared-keywords",
+                )
+            )
+            if len(relations) >= _MAX_RELATION_DECISIONS:
+                break
+        return tuple(relations)
 
 
 def _validate_text(value: object, maximum: int) -> None:
     if value is None:
         return
-    if not isinstance(value, str) or len(value) > maximum or "\x00" in value:
+    if not isinstance(value, str) or len(value) > maximum or "\\x00" in value:
         raise AiProviderError("InvalidProviderField")
 
 
-def validate_analysis_result(
-    result: AiAnalysisResult,
-    article: ArticleContext,
-    candidates: Sequence[ArticleContext],
-) -> AiAnalysisResult:
-    """Validate provider output without retaining provider-controlled text."""
+def validate_analysis_result(result: AiAnalysisResult) -> AiAnalysisResult:
+    """Validate summary/translation/data output independently of relation output."""
     if not isinstance(result, AiAnalysisResult):
         raise AiProviderError("InvalidProviderResult")
     _validate_text(result.summary, _MAX_SUMMARY_LENGTH)
@@ -182,12 +193,23 @@ def validate_analysis_result(
         raise AiProviderError("InvalidExtractedData") from exc
     if len(encoded) > _MAX_EXTRACTED_JSON_LENGTH:
         raise AiProviderError("ExtractedDataTooLarge")
+    return result
 
-    if not isinstance(result.relations, (tuple, list)):
+
+def validate_relation_decisions(
+    relations: Sequence[RelationDecision],
+    article: RelationContext,
+    candidates: Sequence[RelationContext],
+) -> tuple[RelationDecision, ...]:
+    """Validate relation output against the exact bounded candidate set."""
+    if not isinstance(relations, (tuple, list)):
         raise AiProviderError("InvalidRelations")
+    if len(relations) > _MAX_RELATION_DECISIONS:
+        raise AiProviderError("TooManyRelations")
     candidate_ids = {candidate.article_id for candidate in candidates}
     seen: set[tuple[UUID, str]] = set()
-    for relation in result.relations:
+    validated: list[RelationDecision] = []
+    for relation in relations:
         if not isinstance(relation, RelationDecision):
             raise AiProviderError("InvalidRelation")
         if relation.target_id not in candidate_ids or relation.target_id == article.article_id:
@@ -198,6 +220,7 @@ def validate_analysis_result(
         if (
             isinstance(confidence, bool)
             or not isinstance(confidence, (int, float))
+            or not math.isfinite(confidence)
             or not 0 <= confidence <= 1
         ):
             raise AiProviderError("InvalidRelationConfidence")
@@ -206,7 +229,8 @@ def validate_analysis_result(
         if key in seen:
             raise AiProviderError("DuplicateRelation")
         seen.add(key)
-    return result
+        validated.append(relation)
+    return tuple(validated)
 
 
 __all__ = [
@@ -215,6 +239,8 @@ __all__ = [
     "AiProviderError",
     "ArticleContext",
     "MockAiProvider",
+    "RelationContext",
     "RelationDecision",
     "validate_analysis_result",
+    "validate_relation_decisions",
 ]
