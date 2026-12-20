@@ -217,13 +217,7 @@ def _candidate_contexts(
         return []
 
     query = (
-        select(
-            Article.id,
-            Article.title,
-            func.substr(Article.extracted_text, 1, 2_000).label("candidate_text"),
-            Article.legal_basis,
-            Article.approved_excerpt,
-        )
+        select(Article)
         .where(Article.id != article.id, Article.status == "extracted")
         .order_by(Article.created_at.desc(), Article.id.desc())
         .limit(_MAX_CANDIDATE_POOL)
@@ -237,12 +231,16 @@ def _candidate_contexts(
             ),
         )
 
-    rows = session.execute(query).all()
+    rows = session.scalars(query).all()
     ranked: list[tuple[int, int, RelationContext]] = []
     for position, row in enumerate(rows):
         excerpt_only = row.legal_basis == "excerpt_only"
         try:
-            source_text = get_approved_excerpt(row) if excerpt_only else row.candidate_text
+            source_text = (
+                get_approved_excerpt(row)
+                if excerpt_only
+                else (row.extracted_text or "")[:2_000]
+            )
         except ApprovedExcerptError:
             continue
         title = "" if excerpt_only else (row.title or "")[:_MAX_CANDIDATE_TITLE_CHARS]
