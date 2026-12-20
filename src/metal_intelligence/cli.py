@@ -578,7 +578,8 @@ def _cmd_publish_draft(article_id: str) -> int:
         )
     except ExcerptPublicationBlockedError:
         print(
-            "Publish failed: a current reviewer-approved excerpt is required for excerpt-only publication.",
+            "Publish failed: a current reviewer-approved excerpt is required "
+            "for excerpt-only publication.",
             file=sys.stderr,
         )
         return 1
