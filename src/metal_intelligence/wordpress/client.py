@@ -234,12 +234,29 @@ class WordPressClient:
         return WordPressDraft(post_id=post_id, status=status, url=link)
 
     def _link_is_acceptable(self, link: str) -> bool:
-        """لینک پست باید https باشد؛ در حالت loopback ناامن فقط http loopback."""
-        if link.startswith("https://"):
-            return True
-        if not self._allow_insecure_links or not link.startswith("http://"):
-            return False
+        """لینک برگشتی باید به همان origin تنظیم‌شدهٔ WordPress تعلق داشته باشد."""
         try:
-            return _is_loopback_host(urlsplit(link).hostname)
+            base = urlsplit(self.base_url)
+            candidate = urlsplit(link)
+            base_port = base.port or (443 if base.scheme == "https" else 80)
+            candidate_port = candidate.port or (443 if candidate.scheme == "https" else 80)
         except ValueError:
             return False
+
+        if (
+            candidate.scheme.lower() != base.scheme.lower()
+            or not candidate.hostname
+            or candidate.username is not None
+            or candidate.password is not None
+            or candidate.hostname.casefold() != (base.hostname or "").casefold()
+            or candidate_port != base_port
+        ):
+            return False
+
+        if candidate.scheme.lower() == "https":
+            return True
+        return (
+            self._allow_insecure_links
+            and candidate.scheme.lower() == "http"
+            and _is_loopback_host(candidate.hostname)
+        )

@@ -42,9 +42,9 @@ jobs:
             exit 1
           fi
       - name: دریافت کد
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: آماده‌سازی Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -73,7 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: دریافت کد
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: آماده‌سازی PHP
         uses: shivammathur/setup-php@v2
         with:
@@ -86,7 +86,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: دریافت کد
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: راه‌اندازی WordPress و MySQL
         run: docker compose -f docker-compose.acceptance.yml up -d --wait wordpress
       - name: نصب WordPress و فعال‌سازی افزونه
@@ -122,7 +122,7 @@ jobs:
             echo "METAL_AI_ACCEPTANCE_WPCLI=docker compose -f docker-compose.acceptance.yml run --rm wpcli"
           } >> "$GITHUB_ENV"
       - name: آماده‌سازی Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip

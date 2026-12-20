@@ -237,3 +237,55 @@ def test_insecure_loopback_accepts_only_loopback_http_links():
     )
     with pytest.raises(WordPressProtocolError):
         secure_client.create_draft(operation_id=operation_id, title="t", content="c")
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://attacker.example/post/91",
+        "https://cms.example.test.attacker.example/post/91",
+        "https://cms.example.test:444/post/91",
+        "https://user@cms.example.test/post/91",
+        "http://cms.example.test/post/91",
+    ],
+)
+def test_client_rejects_cross_origin_or_downgraded_response_links(link):
+    operation_id = uuid.uuid4()
+    client = make_client(
+        FakeOpener(
+            response=FakeResponse(
+                {
+                    "id": 91,
+                    "status": "draft",
+                    "link": link,
+                    "operation_id": str(operation_id),
+                }
+            )
+        )
+    )
+
+    with pytest.raises(WordPressProtocolError):
+        client.create_draft(operation_id=operation_id, title="Title", content="<p>Body</p>")
+
+
+def test_client_accepts_https_link_on_configured_origin_and_port():
+    operation_id = uuid.uuid4()
+    client = WordPressClient(
+        base_url="https://cms.example.test:8443/site",
+        username="api-user",
+        application_password="abcd efgh",
+        opener=FakeOpener(
+            response=FakeResponse(
+                {
+                    "id": 92,
+                    "status": "draft",
+                    "link": "https://cms.example.test:8443/custom-permalink?post=92",
+                    "operation_id": str(operation_id),
+                }
+            )
+        ),
+    )
+
+    result = client.create_draft(operation_id=operation_id, title="Title", content="<p>Body</p>")
+
+    assert result.url == "https://cms.example.test:8443/custom-permalink?post=92"
