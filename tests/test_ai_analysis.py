@@ -11,11 +11,11 @@ from metal_intelligence.ai import (
     AiAnalysisResult,
     AiProviderError,
     AiTokenUsage,
-    RelationResults,
     ArticleContext,
     MockAiProvider,
     RelationContext,
     RelationDecision,
+    RelationResults,
     validate_analysis_result,
     validate_relation_decisions,
 )
@@ -30,6 +30,11 @@ from metal_intelligence.models import (
     Source,
 )
 from metal_intelligence.security.oidc import VerifiedOIDCClaims
+from metal_intelligence.services.ai_analysis import (
+    AiAnalysisError,
+    analyze_article,
+    analyze_articles,
+)
 from metal_intelligence.services.ai_budget import (
     AiBudgetError,
     AiBudgetPolicy,
@@ -40,11 +45,6 @@ from metal_intelligence.services.ai_budget import (
 from metal_intelligence.services.reviews import (
     VerifiedReviewerIdentity,
     approve_article_excerpt,
-)
-from metal_intelligence.services.ai_analysis import (
-    AiAnalysisError,
-    analyze_article,
-    analyze_articles,
 )
 
 
