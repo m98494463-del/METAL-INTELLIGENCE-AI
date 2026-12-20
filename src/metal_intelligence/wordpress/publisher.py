@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from metal_intelligence.models import Article, WordPressPublication
+from metal_intelligence.security.excerpts import ApprovedExcerptError, get_approved_excerpt
 from metal_intelligence.wordpress.client import (
     WordPressClient,
     WordPressDraft,
@@ -105,10 +106,12 @@ def create_wordpress_draft(
             # این بررسی پیش از ساخت رکورد عملیات است تا چیزی در creating
             # گیر نکند و retry هم نتیجه را تغییر ندهد.
             if article.legal_basis == "excerpt_only":
-                raise ExcerptPublicationBlockedError(
-                    "Publishing full extracted text is blocked for legal basis "
-                    "'excerpt_only' until an approved-excerpt workflow exists."
-                )
+                try:
+                    get_approved_excerpt(article)
+                except ApprovedExcerptError as exc:
+                    raise ExcerptPublicationBlockedError(
+                        "A current reviewer-approved excerpt is required for excerpt-only publication."
+                    ) from exc
 
             publication = session.scalar(
                 select(WordPressPublication)
@@ -145,7 +148,11 @@ def create_wordpress_draft(
             # عنوان جایگزین (URL) می‌تواند تا ۲۰۴۸ نویسه باشد؛ client سقف ۵۰۰
             # را اعمال می‌کند، پس پیش از ساخت رکورد کوتاه می‌شود تا درخواست
             # هرگز به‌خاطر عنوان نامعتبر در حلقهٔ creating گیر نکند.
-            title = (article.title or article.url)[:500]
+            title = (
+                "Approved excerpt"
+                if article.legal_basis == "excerpt_only"
+                else (article.title or article.url)[:500]
+            )
             content = _render_safe_content(article)
             # اعتبارسنجی قطعی پیش از ثبت رکورد عملیات: اگر محتوای escape‌شده
             # از سقف endpoint بگذرد، هیچ retryای نتیجه را عوض نمی‌کند.
