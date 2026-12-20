@@ -145,6 +145,16 @@ class MockAiProvider:
     def analyze(self, article: ArticleContext) -> AiAnalysisResult:
         keywords = _keywords(article.text)
         source_text = article.text or article.title or "No article text"
+        if article.rights_scope == "excerpt_only":
+            # The offline provider must obey the same rights boundary as a remote provider.
+            return AiAnalysisResult(
+                summary=_clip(source_text, min(len(source_text), _MAX_SUMMARY_LENGTH)),
+                translated_title=None,
+                translated_text=_clip(
+                    source_text, min(len(source_text), _MAX_TRANSLATED_TEXT_LENGTH)
+                ),
+                extracted_data={},
+            )
         return AiAnalysisResult(
             summary=_clip(f"[mock] {source_text}", _MAX_SUMMARY_LENGTH),
             translated_title=_clip(
@@ -179,7 +189,9 @@ class MockAiProvider:
                     target_id=candidate.article_id,
                     relation_type="related",
                     confidence=min(0.9, 0.4 + 0.1 * len(shared)),
-                    reason="mock-shared-keywords",
+                    reason=(
+                        None if article.rights_scope == "excerpt_only" else "mock-shared-keywords"
+                    ),
                 )
             )
             if len(relations) >= _MAX_RELATION_DECISIONS:
