@@ -9,6 +9,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import threading
 import time
 import urllib.error
@@ -31,10 +32,16 @@ class VerifiedOIDCClaims:
 
 
 def _b64url(value: str, *, maximum: int = 16_384) -> bytes:
-    if not isinstance(value, str) or not value or len(value) > maximum:
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > maximum
+        or re.fullmatch(r"[A-Za-z0-9_-]+", value) is None
+    ):
         raise OIDCVerificationError("InvalidToken")
     try:
-        return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+        padded = value + "=" * (-len(value) % 4)
+        return base64.b64decode(padded, altchars=b"-_", validate=True)
     except (ValueError, base64.binascii.Error):
         raise OIDCVerificationError("InvalidToken") from None
 
@@ -64,7 +71,7 @@ def _https_url(value: str) -> str:
         or parts.fragment
     ):
         raise OIDCVerificationError("InvalidOIDCConfiguration")
-    return value.rstrip("/")
+    return value
 
 
 def _fetch_json(url: str, timeout: float, maximum: int) -> dict[str, Any]:
@@ -165,7 +172,7 @@ class OIDCVerifier:
             if not force and self._keys and time.monotonic() < self._cached_until:
                 return self._keys
             metadata = _fetch_json(
-                self.issuer + "/.well-known/openid-configuration",
+                self.issuer.rstrip("/") + "/.well-known/openid-configuration",
                 self.timeout_seconds,
                 64_000,
             )
@@ -208,7 +215,10 @@ class OIDCVerifier:
             raise OIDCVerificationError("InvalidToken")
         header = _json_segment(pieces[0])
         claims = _json_segment(pieces[1])
-        if header.get("alg") != "RS256":
+        if (
+            header.get("alg") != "RS256"
+            or any(name in header for name in ("crit", "jku", "x5u", "jwk", "x5c"))
+        ):
             raise OIDCVerificationError("UnsupportedTokenAlgorithm")
         kid = header.get("kid")
         if not isinstance(kid, str) or not kid:
