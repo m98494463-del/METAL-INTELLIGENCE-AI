@@ -910,3 +910,42 @@ def test_external_ai_budget_fails_closed_on_sqlite_by_default():
             assert session.scalars(select(AiUsageEvent)).all() == []
     finally:
         engine.dispose()
+
+
+
+def test_sequential_analysis_calls_consume_one_concurrency_slot():
+    engine, factory = _factory()
+    try:
+        article = _add_article(
+            factory,
+            "https://news.example/budget-sequential",
+            "Sequential analysis",
+            "Copper markets.",
+        )
+        policy = _budget_policy(
+            max_requests_per_minute=30,
+            max_concurrent_requests=1,
+        )
+        reservation = reserve_ai_usage(
+            factory,
+            run_id=uuid4(),
+            article_id=article.id,
+            provider="openai-compatible",
+            model="test-model",
+            request_count=2,
+            policy=policy,
+        )
+        assert reservation.request_count == 2
+
+        with pytest.raises(AiBudgetError, match="concurrency limit"):
+            reserve_ai_usage(
+                factory,
+                run_id=uuid4(),
+                article_id=article.id,
+                provider="openai-compatible",
+                model="test-model",
+                request_count=1,
+                policy=policy,
+            )
+    finally:
+        engine.dispose()
