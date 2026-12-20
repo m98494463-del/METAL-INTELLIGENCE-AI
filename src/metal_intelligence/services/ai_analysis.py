@@ -206,6 +206,7 @@ def _relation_context(
         excerpt=_excerpt(
             authorized_text, min(_MAX_SOURCE_RELATION_EXCERPT_CHARS, max_excerpt_chars)
         ),
+        rights_scope="excerpt_only" if excerpt_only else "full_text",
     )
 
 
@@ -324,7 +325,7 @@ def _validate_excerpt_derived_output(result: AiAnalysisResult, excerpt: str) -> 
         (result.summary is not None and len(result.summary) > len(excerpt))
         or result.translated_title is not None
         or (result.translated_text is not None and len(result.translated_text) > len(excerpt))
-        or len(serialized_data) > len(excerpt)
+        or (bool(result.extracted_data) and len(serialized_data) > len(excerpt))
     ):
         raise AiAnalysisError("ExcerptOnlyOutputExpandedBeyondApprovedText")
 
