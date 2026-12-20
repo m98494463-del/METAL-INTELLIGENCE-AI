@@ -132,6 +132,7 @@ def test_inactive_reviewer_cannot_review(session_factory):
         assert session.get(Article, article_id).review_status == "pending"
         assert session.scalars(select(ArticleReviewEvent)).all() == []
 
+
 def test_rejection_requires_a_reason(session_factory):
     article_id, _ = create_article_and_reviewer(session_factory)
 
