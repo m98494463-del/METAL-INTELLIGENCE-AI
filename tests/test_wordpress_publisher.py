@@ -250,7 +250,6 @@ def test_conflict_409_is_terminal_conflict_not_uncertain(session_factory):
         assert publication.attempt_count == 2
 
 
-
 def test_excerpt_only_publication_sends_only_current_approved_source_range(
     session_factory, monkeypatch
 ):
