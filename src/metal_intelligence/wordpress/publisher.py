@@ -60,11 +60,16 @@ class PublicationResult:
 
 
 def _render_safe_content(article: Article) -> str:
-    """متن استخراج‌شده را به HTML ساده تبدیل می‌کند؛ ورودی HTML تفسیر نمی‌شود."""
-    paragraphs = [part.strip() for part in article.extracted_text.split("\n\n") if part.strip()]
+    """Render the approved source excerpt for excerpt-only rights; never the full article."""
+    source_text = (
+        get_approved_excerpt(article)
+        if article.legal_basis == "excerpt_only"
+        else article.extracted_text
+    )
+    paragraphs = [part.strip() for part in source_text.split("\\n\\n") if part.strip()]
     rendered = [f"<p>{html.escape(paragraph)}</p>" for paragraph in paragraphs]
     rendered.append(f"<p>Source: {html.escape(article.url)}</p>")
-    return "\n".join(rendered)
+    return "\\n".join(rendered)
 
 
 def _error_code(error: WordPressError) -> tuple[str, str]:
