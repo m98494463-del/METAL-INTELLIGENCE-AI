@@ -483,11 +483,12 @@ def _cmd_reviewer_register(issuer: str, subject: str, display_name: str) -> int:
 
 def _cmd_review(
     article_id: str,
-    issuer: str,
-    subject: str,
+    issuer: str | None,
+    subject: str | None,
     decision: str,
     note: str | None,
     legal_basis: str | None,
+    token_env: str = "METAL_AI_OIDC_ID_TOKEN",
 ) -> int:
     from metal_intelligence.services.reviews import (
         ReviewError,
@@ -507,7 +508,7 @@ def _cmd_review(
     try:
         settings = get_settings()
         identity, allow_operator = _resolve_reviewer_identity(
-            "METAL_AI_OIDC_ID_TOKEN", issuer=issuer, subject=subject
+            token_env, issuer=issuer, subject=subject
         )
         engine = create_database_engine(settings)
         result = decide_article_review(
@@ -612,6 +613,7 @@ def main() -> int:
             args.decision,
             args.note,
             args.legal_basis,
+            args.token_env,
         )
     if args.command == "excerpt-approve":
         return _cmd_excerpt_approve(
