@@ -337,3 +337,18 @@ def test_deleting_article_with_review_history_is_restricted(session_factory):
         ).all()
         # رویداد ممیزی حفظ شده است.
         assert len(events) == 1
+
+
+
+def test_unverified_identity_is_rejected_without_explicit_operator_mode(session_factory):
+    article_id, _ = create_article_and_reviewer(session_factory)
+    with pytest.raises(UnknownReviewerError, match="cryptographically verified"):
+        decide_article_review(
+            session_factory,
+            article_id=article_id,
+            identity=VerifiedReviewerIdentity(
+                issuer="https://identity.example.test", subject="user-123"
+            ),
+            decision="approved",
+            legal_basis="licensed",
+        )
