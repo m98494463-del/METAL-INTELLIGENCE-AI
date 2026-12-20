@@ -74,6 +74,13 @@ def _https_url(value: str) -> str:
     return value
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Prevent OIDC metadata or JWKS requests from following redirects."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _fetch_json(url: str, timeout: float, maximum: int) -> dict[str, Any]:
     request = urllib.request.Request(
         url, headers={"Accept": "application/json"}, method="GET"
