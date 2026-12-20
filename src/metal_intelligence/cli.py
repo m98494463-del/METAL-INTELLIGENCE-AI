@@ -497,7 +497,6 @@ def _cmd_review(
 ) -> int:
     from metal_intelligence.services.reviews import (
         ReviewError,
-        VerifiedReviewerIdentity,
         decide_article_review,
     )
 
