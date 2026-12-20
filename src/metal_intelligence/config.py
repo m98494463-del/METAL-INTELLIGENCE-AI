@@ -47,6 +47,22 @@ class Settings(BaseSettings):
     ai_base_url: str = "https://api.openai.com/v1"
     ai_timeout_seconds: float = 45.0
     ai_max_output_tokens: int = 4096
+    ai_max_input_tokens: int = 12000
+    ai_max_requests_per_minute: int = 30
+    ai_max_concurrent_requests: int = 4
+    ai_per_run_spend_limit_usd: float | None = None
+    ai_rolling_spend_limit_usd: float | None = None
+    ai_rolling_window_days: int = 30
+    ai_input_price_per_million_usd: float | None = None
+    ai_output_price_per_million_usd: float | None = None
+
+    oidc_issuer: str | None = None
+    oidc_audience: str | None = None
+    oidc_required_role: str = "reviewer"
+    oidc_roles_claim: str = "roles"
+    oidc_timeout_seconds: float = 5.0
+    oidc_clock_skew_seconds: int = 60
+    oidc_jwks_cache_seconds: int = 300
 
     @field_validator("ai_model")
     @classmethod
@@ -85,6 +101,52 @@ class Settings(BaseSettings):
             raise ValueError("ai_timeout_seconds must be between 1 and 120")
         if not 64 <= self.ai_max_output_tokens <= 16384:
             raise ValueError("ai_max_output_tokens must be between 64 and 16384")
+        if not 256 <= self.ai_max_input_tokens <= 100000:
+            raise ValueError("ai_max_input_tokens must be between 256 and 100000")
+        if not 1 <= self.ai_max_requests_per_minute <= 10000:
+            raise ValueError("ai_max_requests_per_minute must be between 1 and 10000")
+        if not 1 <= self.ai_max_concurrent_requests <= 1000:
+            raise ValueError("ai_max_concurrent_requests must be between 1 and 1000")
+        if not 1 <= self.ai_rolling_window_days <= 365:
+            raise ValueError("ai_rolling_window_days must be between 1 and 365")
+        if self.ai_provider == "openai-compatible":
+            prices = (self.ai_input_price_per_million_usd, self.ai_output_price_per_million_usd)
+            if any(price is None or price <= 0 for price in prices):
+                raise ValueError("AI token pricing is required for external provider")
+            if (
+                self.ai_per_run_spend_limit_usd is None
+                or self.ai_per_run_spend_limit_usd <= 0
+                or self.ai_rolling_spend_limit_usd is None
+                or self.ai_rolling_spend_limit_usd <= 0
+            ):
+                raise ValueError("AI per-run and rolling spend ceilings are required")
+        if (self.oidc_issuer is None) != (self.oidc_audience is None):
+            raise ValueError("oidc_issuer and oidc_audience must be configured together")
+        if self.oidc_issuer is not None:
+            try:
+                oidc_parts = urlsplit(self.oidc_issuer.strip())
+                _ = oidc_parts.port
+            except ValueError as exc:
+                raise ValueError("oidc_issuer is invalid") from exc
+            if (
+                oidc_parts.scheme != "https"
+                or not oidc_parts.hostname
+                or oidc_parts.username is not None
+                or oidc_parts.password is not None
+                or oidc_parts.query
+                or oidc_parts.fragment
+            ):
+                raise ValueError("oidc_issuer must be HTTPS without credentials or query")
+        if not self.oidc_required_role or len(self.oidc_required_role) > 100:
+            raise ValueError("oidc_required_role is invalid")
+        if not self.oidc_roles_claim or len(self.oidc_roles_claim) > 100:
+            raise ValueError("oidc_roles_claim is invalid")
+        if not 1 <= self.oidc_timeout_seconds <= 30:
+            raise ValueError("oidc_timeout_seconds must be between 1 and 30")
+        if not 0 <= self.oidc_clock_skew_seconds <= 300:
+            raise ValueError("oidc_clock_skew_seconds must be between 0 and 300")
+        if not 30 <= self.oidc_jwks_cache_seconds <= 3600:
+            raise ValueError("oidc_jwks_cache_seconds must be between 30 and 3600")
         return self
 
     @field_validator("wordpress_base_url")
