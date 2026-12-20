@@ -91,7 +91,7 @@ def test_worker_is_idempotent_across_reruns(session_factory):
         return FakeFetchResponse(
             final_url="https://example.com/copper-news/final",
             requested_url=url,
-            headers={},
+            headers={"content-type": "text/html; charset=utf-8"},
             body=HTML_PAGE,
         )
 
@@ -125,7 +125,7 @@ def test_worker_skips_refetch_for_redirecting_source_url(session_factory):
         return FakeFetchResponse(
             final_url="https://example.com/real-article",
             requested_url=url,
-            headers={},
+            headers={"content-type": "text/html; charset=utf-8"},
             body=HTML_PAGE,
         )
 
@@ -183,7 +183,7 @@ def test_worker_deduplicates_sources_redirecting_to_same_article(session_factory
         return FakeFetchResponse(
             final_url="https://example.com/shared-article",
             requested_url=url,
-            headers={},
+            headers={"content-type": "text/html; charset=utf-8"},
             body=HTML_PAGE,
         )
 
@@ -248,7 +248,7 @@ def test_worker_finds_article_through_alias_only(session_factory):
         return FakeFetchResponse(
             final_url="https://example.com/real-article",
             requested_url=url,
-            headers={},
+            headers={"content-type": "text/html; charset=utf-8"},
             body=HTML_PAGE,
         )
 
@@ -268,7 +268,7 @@ def test_worker_limit_restricts_processed_sources(session_factory):
         _add_source(session, "https://example.com/b")
 
     def fake_fetch(url, **kwargs):
-        return FakeFetchResponse(requested_url=url, final_url=url, headers={}, body=HTML_PAGE)
+        return FakeFetchResponse(requested_url=url, final_url=url, headers={"content-type": "text/html; charset=utf-8"}, body=HTML_PAGE)
 
     summary = run_once(session_factory, fetch=fake_fetch, limit=1)
 
@@ -301,7 +301,7 @@ def test_worker_summary_ids_are_uuids(session_factory):
         _add_source(session, "https://example.com/ids")
 
     def fake_fetch(url, **kwargs):
-        return FakeFetchResponse(requested_url=url, final_url=url, headers={}, body=HTML_PAGE)
+        return FakeFetchResponse(requested_url=url, final_url=url, headers={"content-type": "text/html; charset=utf-8"}, body=HTML_PAGE)
 
     summary = run_once(session_factory, fetch=fake_fetch)
 
@@ -320,7 +320,7 @@ def test_worker_does_not_persist_empty_extraction_and_retries(session_factory):
         return FakeFetchResponse(
             requested_url=url,
             final_url="https://example.com/js-page",
-            headers={},
+            headers={"content-type": "text/html; charset=utf-8"},
             body=b"<html><body><div>loading</div></body></html>",
         )
 
@@ -397,7 +397,7 @@ def test_worker_isolates_database_errors_per_source():
         fetch=lambda url, **kw: FakeFetchResponse(
             requested_url=url,
             final_url=url,
-            headers={},
+            headers={"content-type": "text/html; charset=utf-8"},
             body=HTML_PAGE,
         ),
     )
@@ -432,7 +432,7 @@ def test_worker_truncates_overlong_title_instead_of_failing(session_factory):
         return FakeFetchResponse(
             requested_url=url,
             final_url=url,
-            headers={},
+            headers={"content-type": "text/html; charset=utf-8"},
             body=body,
         )
 
@@ -505,7 +505,7 @@ def test_worker_survives_total_database_outage_between_sources():
         fetch=lambda url, **kw: FakeFetchResponse(
             requested_url=url,
             final_url=url,
-            headers={},
+            headers={"content-type": "text/html; charset=utf-8"},
             body=HTML_PAGE,
         ),
     )
@@ -516,3 +516,24 @@ def test_worker_survives_total_database_outage_between_sources():
     assert all(outcome.error == "OperationalError" for outcome in summary.outcomes)
 
     engine.dispose()
+
+
+def test_worker_rejects_missing_content_type_before_html_extraction(session_factory):
+    with session_factory() as session:
+        _add_source(session, "https://example.com/no-content-type")
+
+    def fake_fetch(url, **kwargs):
+        return FakeFetchResponse(
+            requested_url=url,
+            final_url=url,
+            headers={},
+            body=HTML_PAGE,
+        )
+
+    summary = run_once(session_factory, fetch=fake_fetch)
+
+    assert summary.extracted == 0
+    assert summary.failed == 1
+    assert summary.outcomes[0].error == "UnsupportedResponseMediaTypeError"
+    with session_factory() as session:
+        assert session.scalars(select(Article)).all() == []
