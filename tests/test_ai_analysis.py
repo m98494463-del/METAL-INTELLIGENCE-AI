@@ -22,6 +22,7 @@ from metal_intelligence.ai import (
 from metal_intelligence.db.base import Base
 from metal_intelligence.models import (
     AiUsageEvent,
+    ArticleExcerptApprovalEvent,
     Article,
     ArticleAnalysis,
     ArticleRelation,
@@ -450,10 +451,10 @@ def test_ai_migration_is_single_child_of_queue_revision():
     config = Config()
     config.set_main_option("script_location", str(root / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261220_0008"]
-    revision = scripts.get_revision("20261220_0008")
+    assert scripts.get_heads() == ["20261220_0009"]
+    revision = scripts.get_revision("20261220_0009")
     assert revision is not None
-    assert revision.down_revision == "20261220_0007"
+    assert revision.down_revision == "20261220_0008"
 
 
 def _approve_article(factory, article_id, legal_basis, subject=None):
@@ -638,6 +639,14 @@ def test_excerpt_only_external_ai_receives_only_reviewed_range_and_publishes_no_
             assert stored.approved_excerpt == excerpt
             assert stored.excerpt_source_hash is not None
             assert session.get(ArticleAnalysis, article.id) is not None
+            excerpt_events = session.scalars(
+                select(ArticleExcerptApprovalEvent).where(
+                    ArticleExcerptApprovalEvent.article_id == article.id
+                )
+            ).all()
+            assert len(excerpt_events) == 1
+            assert excerpt_events[0].approved_excerpt == excerpt
+            assert excerpt_events[0].reviewer_id == stored.excerpt_reviewed_by
     finally:
         engine.dispose()
 
