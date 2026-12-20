@@ -14,6 +14,7 @@ from metal_intelligence.fetching import FetchError, FetchResponse
 from metal_intelligence.models import Article, FeedEntry, FeedState, IngestionJob, Source
 from metal_intelligence.worker_queue import (
     _claim_next_job,
+    _commit_job_result,
     reap_expired_jobs,
     run_next_job,
     run_worker_cycle,
@@ -369,5 +370,91 @@ def test_job_timestamps_must_be_timezone_aware():
                 )
             )
             session.commit()
+    finally:
+        engine.dispose()
+
+
+def test_worker_cycle_uses_fresh_time_for_each_claim(monkeypatch):
+    engine, factory = _factory()
+    clock_value = 1000.0
+    monkeypatch.setattr(queue.time, "monotonic", lambda: clock_value)
+    real_run_next_job = queue.run_next_job
+    calls = 0
+    observed_leases = []
+    try:
+        _add_source(factory, ARTICLE_URL)
+        _add_source(factory, "https://news.example/second-article")
+
+        def fake_fetch(url: str, **_kwargs) -> FetchResponse:
+            with factory() as session:
+                job = session.scalar(select(IngestionJob).where(IngestionJob.status == "running"))
+                assert job is not None
+                observed_leases.append(job.lease_expires_at)
+            return _response(url, HTML_PAGE, "text/html; charset=utf-8")
+
+        def advance_after_first_job(*args, **kwargs):
+            nonlocal calls, clock_value
+            result = real_run_next_job(*args, **kwargs)
+            calls += 1
+            if calls == 1:
+                # Simulate a cycle that outlives the lease before the next claim.
+                clock_value += 120
+            return result
+
+        monkeypatch.setattr(queue, "run_next_job", advance_after_first_job)
+        result = run_worker_cycle(
+            factory,
+            fetcher=fake_fetch,
+            now=NOW,
+            lease_seconds=60,
+            max_jobs=2,
+        )
+
+        assert result.succeeded == 2
+        assert len(observed_leases) == 2
+        second_lease = observed_leases[-1]
+        if second_lease.tzinfo is None:
+            second_lease = second_lease.replace(tzinfo=UTC)
+        assert second_lease == NOW + timedelta(seconds=180)
+    finally:
+        engine.dispose()
+
+
+def test_commit_result_rechecks_lease_after_acquiring_lock():
+    engine, factory = _factory()
+    try:
+        source = _add_source(factory, ARTICLE_URL)
+        with factory() as session:
+            job = IngestionJob(
+                source_id=source.id,
+                scheduled_for=NOW,
+                status="running",
+                attempts=1,
+                max_attempts=2,
+                available_at=NOW,
+                lease_expires_at=NOW + timedelta(seconds=60),
+            )
+            session.add(job)
+            session.commit()
+            job_id = job.id
+
+        result = _commit_job_result(
+            factory,
+            job_id,
+            1,
+            error_type=None,
+            extracted_count=0,
+            current=NOW,
+            retry_base_seconds=30,
+            retry_max_seconds=3600,
+            current_factory=lambda: NOW + timedelta(seconds=61),
+        )
+
+        assert result.status == "lease_lost"
+        with factory() as session:
+            job = session.get(IngestionJob, job_id)
+            assert job is not None
+            assert job.status == "running"
+            assert job.attempts == 1
     finally:
         engine.dispose()
