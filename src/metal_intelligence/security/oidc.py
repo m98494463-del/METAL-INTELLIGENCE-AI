@@ -25,6 +25,15 @@ class OIDCVerificationError(ValueError):
     """Safe authentication failure; details never include token material."""
 
 
+def _unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise OIDCVerificationError("DuplicateJSONKey")
+        result[key] = value
+    return result
+
+
 _VERIFIED_CLAIMS_MARKER = object()
 
 
@@ -58,7 +67,7 @@ def _b64url(value: str, *, maximum: int = 16_384) -> bytes:
 
 def _json_segment(value: str) -> dict[str, Any]:
     try:
-        decoded = json.loads(_b64url(value))
+        decoded = json.loads(_b64url(value), object_pairs_hook=_unique_json_object)
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise OIDCVerificationError("InvalidToken") from None
     if not isinstance(decoded, dict):
@@ -106,7 +115,7 @@ def _fetch_json(url: str, timeout: float, maximum: int) -> dict[str, Any]:
     if len(raw) > maximum:
         raise OIDCVerificationError("OIDCResponseTooLarge")
     try:
-        payload = json.loads(raw)
+        payload = json.loads(raw, object_pairs_hook=_unique_json_object)
     except (UnicodeDecodeError, json.JSONDecodeError):
         raise OIDCVerificationError("InvalidOIDCResponse") from None
     if not isinstance(payload, dict):
@@ -289,7 +298,10 @@ class OIDCVerifier:
             or any(not isinstance(item, str) for item in audiences)
         ):
             raise OIDCVerificationError("TokenAudienceMismatch")
-        if len(audiences) > 1 and claims.get("azp") != self.audience:
+        authorized_party = claims.get("azp")
+        if authorized_party is not None and authorized_party != self.audience:
+            raise OIDCVerificationError("AuthorizedPartyMismatch")
+        if len(audiences) > 1 and authorized_party != self.audience:
             raise OIDCVerificationError("AuthorizedPartyMismatch")
         subject = claims.get("sub")
         if not isinstance(subject, str) or not subject.strip() or len(subject) > 255:
