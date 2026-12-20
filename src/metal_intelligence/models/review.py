@@ -16,7 +16,8 @@ from sqlalchemy import (
     Uuid,
     func,
     text,
-)from sqlalchemy.orm import Mapped, mapped_column
+)
+from sqlalchemy.orm import Mapped, mapped_column
 
 from metal_intelligence.db.base import Base
 
