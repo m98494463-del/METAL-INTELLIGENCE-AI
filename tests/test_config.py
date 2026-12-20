@@ -119,3 +119,42 @@ def test_wordpress_insecure_loopback_forbidden_in_production():
             wordpress_username="api-user",
             wordpress_application_password=SecretStr("abcd efgh"),
         )
+
+
+def test_openai_compatible_ai_requires_secret_and_https():
+    database_url = SecretStr("postgresql+psycopg://user:pass@localhost/db")
+    with pytest.raises(ValidationError, match="ai_api_key is required"):
+        Settings(
+            _env_file=None,
+            database_url=database_url,
+            ai_provider="openai-compatible",
+        )
+
+    configured = Settings(
+        _env_file=None,
+        database_url=database_url,
+        ai_provider="openai-compatible",
+        ai_api_key=SecretStr("provider-secret"),
+        ai_model="gpt-4.1-mini",
+        ai_base_url="https://gateway.example.test/v1/",
+    )
+    assert configured.ai_base_url == "https://gateway.example.test/v1"
+    assert "provider-secret" not in repr(configured)
+
+    with pytest.raises(ValidationError, match="must be HTTPS"):
+        Settings(
+            _env_file=None,
+            database_url=database_url,
+            ai_provider="openai-compatible",
+            ai_api_key=SecretStr("provider-secret"),
+            ai_base_url="http://gateway.example.test/v1",
+        )
+
+
+def test_ai_output_limits_are_bounded():
+    with pytest.raises(ValidationError, match="ai_timeout_seconds"):
+        Settings(
+            _env_file=None,
+            database_url=SecretStr("postgresql+psycopg://user:pass@localhost/db"),
+            ai_timeout_seconds=121,
+        )

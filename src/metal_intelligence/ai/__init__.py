@@ -1,5 +1,6 @@
 """Article intelligence provider contracts and offline mock."""
 
+from metal_intelligence.ai.openai_compatible import OpenAICompatibleProvider
 from metal_intelligence.ai.provider import (
     AiAnalysisResult,
     AiProvider,
@@ -18,6 +19,7 @@ __all__ = [
     "AiProviderError",
     "ArticleContext",
     "MockAiProvider",
+    "OpenAICompatibleProvider",
     "RelationContext",
     "RelationDecision",
     "validate_analysis_result",

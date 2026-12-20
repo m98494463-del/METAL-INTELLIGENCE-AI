@@ -107,7 +107,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     ai_parser.add_argument("--article-id", dest="article_id", default=None)
     ai_parser.add_argument("--limit", type=int, default=None)
-    ai_parser.add_argument("--provider", choices=["mock"], default=None)
+    ai_parser.add_argument("--provider", choices=["mock", "openai-compatible"], default=None)
     ai_parser.add_argument("--model", default=None)
     return parser
 
@@ -236,7 +236,7 @@ def _cmd_ai_analyze(
     provider_name: str | None,
     model: str | None,
 ) -> int:
-    from metal_intelligence.ai import MockAiProvider
+    from metal_intelligence.ai import MockAiProvider, OpenAICompatibleProvider
     from metal_intelligence.services.ai_analysis import analyze_article, analyze_articles
 
     engine = None
@@ -245,9 +245,21 @@ def _cmd_ai_analyze(
             raise ValueError("--limit cannot be used with --article-id")
         settings = get_settings()
         selected_provider = provider_name or settings.ai_provider
-        if selected_provider != "mock":
+        selected_model = model or settings.ai_model
+        if selected_provider == "mock":
+            provider = MockAiProvider(model=selected_model)
+        elif selected_provider == "openai-compatible":
+            if settings.ai_api_key is None:
+                raise ValueError("AI API credentials are not configured")
+            provider = OpenAICompatibleProvider(
+                api_key=settings.ai_api_key.get_secret_value(),
+                base_url=settings.ai_base_url,
+                model=selected_model,
+                timeout_seconds=settings.ai_timeout_seconds,
+                max_output_tokens=settings.ai_max_output_tokens,
+            )
+        else:
             raise ValueError("Unsupported AI provider")
-        provider = MockAiProvider(model=model or settings.ai_model)
         engine = create_database_engine(settings)
         factory = create_session_factory(engine)
         if article_id is not None:

@@ -122,7 +122,7 @@ Migration صف (`20261219_0005`) فرزند مستقیم Migration RSS/Atom (`20
 
 تحلیل هر مقاله در جدول `article_analyses` و روابط canonical در `article_relations` ذخیره می‌شود؛ اطلاعات استخراج‌شده در `extracted_data` JSON است. hash ورودی فقط شامل شناسه و محتوای همان مقاله، نام Provider، مدل و نسخهٔ prompt است؛ اضافه‌شدن یا تغییر مقالهٔ کاندید، خلاصه و ترجمهٔ مقاله‌های قبلی را باطل نمی‌کند. تحلیل اصلی (`analyze`) از کشف روابط (`find_relations`) جداست. برای روابط، حداکثر ۱۰۰ رکورد تازه به‌صورت محلی بررسی می‌شود؛ فقط حداکثر ۱۵ کاندید با هم‌پوشانی کلیدواژه انتخاب می‌شوند و برای هرکدام عنوان و گزیدهٔ حداکثر ۵۰۰ نویسه به Provider می‌رسد. متن اصلی تحلیل پیش از Provider به ۳۲٬۰۰۰ نویسه محدود است و کل زمینهٔ روابط سقف ۱۰٬۰۰۰ نویسه دارد. این سقف‌ها نویسه‌ای هستند، نه token؛ سقف token-specific باید در Adapter واقعی با tokenizer مدل اعمال شود. روابط به‌صورت canonical و یکتا با `source_article_id` (صاحب تصمیم) ذخیره می‌شوند؛ بازتحلیل یک مقاله فقط تصمیم‌های همان صاحب را جایگزین می‌کند.
 
-هر Provider ناشناخته به‌طور پیش‌فرض خارجی فرض می‌شود. Provider خارجی فقط در صورت تأیید انسانی مقاله و داشتن `legal_basis` از نوع `licensed`، `permission`، `fair_use` یا `public_domain` می‌تواند متن کامل مقاله را دریافت کند. `excerpt_only` برای پردازش متن کامل خارجی کافی نیست و تا پیاده‌سازی گردش‌کار گزیدهٔ تأییدشده مسدود است؛ مقاله‌های کاندید نیز باید همین گیت را بگذرانند. Provider محلی باید صریحاً `sends_data_externally = False` اعلام کند. در این نسخه فقط Mock محلی فعال است، پس هیچ API بیرونی فراخوانی نمی‌شود.
+هر Provider ناشناخته به‌طور پیش‌فرض خارجی فرض می‌شود. Provider خارجی فقط در صورت تأیید انسانی مقاله و داشتن `legal_basis` از نوع `licensed`، `permission`، `fair_use` یا `public_domain` می‌تواند متن کامل مقاله را دریافت کند. `excerpt_only` برای پردازش متن کامل خارجی کافی نیست و تا پیاده‌سازی گردش‌کار گزیدهٔ تأییدشده مسدود است؛ مقاله‌های کاندید نیز باید همین گیت را بگذرانند. Provider محلی باید صریحاً `sends_data_externally = False` اعلام کند. Provider پیش‌فرض همچنان Mock است و Adapter خارجی فقط با انتخاب صریح `openai-compatible` فعال می‌شود.
 
 فرمان‌های اپراتوری:
 
@@ -131,7 +131,7 @@ uv run --locked python -m metal_intelligence ai-analyze --article-id <uuid>
 uv run --locked python -m metal_intelligence ai-analyze --limit 20
 ~~~
 
-تنظیمات اختیاری `METAL_AI_AI_PROVIDER=mock` و `METAL_AI_AI_MODEL=mock-v1` است. batch فقط مقاله‌های بدون تحلیل یا دارای hash قدیمی را انتخاب می‌کند و `--limit` بعد از این فیلتر اعمال می‌شود؛ مقاله‌های دارای تحلیل موفق سهمیه را مصرف نمی‌کنند. تحلیل derived-data وضعیت بازبینی، Audit یا عملیات WordPress را تغییر نمی‌دهد و ایجاد Draft یا انتشار عمومی خودکار را فعال نمی‌کند. Provider واقعی، timeout/retry/rate-limit و سقف هزینه هنوز پیاده‌سازی نشده‌اند؛ تا آن زمان فقط Mock در CLI مجاز است. Migration `20261220_0006` فرزند `20261219_0005` است.
+تنظیمات اختیاری `METAL_AI_AI_PROVIDER=mock` و `METAL_AI_AI_MODEL=mock-v1` است. batch فقط مقاله‌های بدون تحلیل یا دارای hash قدیمی را انتخاب می‌کند و `--limit` بعد از این فیلتر اعمال می‌شود؛ مقاله‌های دارای تحلیل موفق سهمیه را مصرف نمی‌کنند. تحلیل derived-data وضعیت بازبینی، Audit یا عملیات WordPress را تغییر نمی‌دهد و ایجاد Draft یا انتشار عمومی خودکار را فعال نمی‌کند. تنظیمات و safeguards مربوط به Provider خارجی در بخش «اتصال به API سازگار با OpenAI» آمده است؛ کنترل نرخ سراسری و سقف هزینهٔ application-level هنوز پیاده‌سازی نشده‌اند. Migration `20261220_0006` فرزند `20261219_0005` است.
 
 ## مرحلهٔ ۴: بازبینی انسانی و WordPress Draft
 
@@ -207,3 +207,31 @@ uv run --locked pytest -q tests/acceptance
 ## آزمون‌ها و CI
 
 آزمون‌ها علاوه بر mockهای DNS و HTTP، از socket واقعی روی loopback برای بررسی پاسخ ناقص، پاسخ تدریجی و TLS handshake معطل‌شده استفاده می‌کنند. CI قالب کد، Migrationهای PostgreSQL، تطابق مدل و Schema، بررسی اتصال و مجموعهٔ تست‌ها را اجرا می‌کند. Job اجباری `test` پس از `acceptance` اجرا می‌شود و در صورت شکست یا لغو پذیرش WordPress/MySQL عمداً fail می‌شود؛ بنابراین با الزام فعلی check با نام `test`، آزمون پذیرش نیز شرط ادغام است. افزونهٔ PHP نیازمند آزمون استقرار روی WordPress آزمایشی است و سبز شدن CI پایتون به‌تنهایی آن را تأیید نمی‌کند.
+
+
+## اتصال به API سازگار با OpenAI
+
+برای فعال‌کردن تحلیل واقعی، متغیرهای زیر را در secret store محیط اجرا تنظیم کنید (کلید را در Git یا فایل نمونه ثبت نکنید):
+
+~~~dotenv
+METAL_AI_AI_PROVIDER=openai-compatible
+METAL_AI_AI_MODEL=gpt-4.1-mini
+METAL_AI_AI_API_KEY=<secret>
+METAL_AI_AI_BASE_URL=https://api.openai.com/v1
+METAL_AI_AI_TIMEOUT_SECONDS=45
+METAL_AI_AI_MAX_OUTPUT_TOKENS=4096
+~~~
+
+سپس فرمان زیر را اجرا کنید:
+
+~~~bash
+uv run --locked python -m metal_intelligence ai-analyze --article-id <uuid>
+# یا برای batch محدود:
+uv run --locked python -m metal_intelligence ai-analyze --limit 10
+~~~
+
+Adapter از مسیر استاندارد `POST /chat/completions` و خروجی JSON استفاده می‌کند و برای endpointهای سازگار دیگر می‌توان `AI_BASE_URL` را تغییر داد. آدرس endpoint باید HTTPS باشد. redirectهای خودکار دنبال نمی‌شوند تا `Authorization` و دادهٔ مقاله به مقصد دیگر منتقل نشوند. خروجی analysis و relation با validator مشترک contract بررسی می‌شود. هر درخواست single-shot است و retry خودکار ندارد؛ اگر timeout رخ دهد، ممکن است provider درخواست را پردازش کرده باشد، بنابراین تکرار خودکار می‌تواند هزینهٔ مضاعف ایجاد کند. خطاها فقط به‌صورت نوع امن گزارش می‌شوند و بدنهٔ پاسخ، prompt، متن مقاله و کلید API در log چاپ نمی‌شوند.
+
+**مرز حقوقی و داده:** Provider خارجی فقط پس از تأیید انسانی مقاله و وجود مبنای حقوقی `licensed`، `permission`، `fair_use` یا `public_domain` قابل استفاده است. `excerpt_only` و وضعیت‌های تأییدنشده مسدود می‌مانند. متن مقاله برای تحلیل و عنوان/گزیدهٔ محدود برای کشف رابطه ارسال می‌شود. قبل از فعال‌سازی، سیاست نگهداری داده، محل پردازش، شرایط سرویس و مجوز ارسال محتوای منبع را بررسی کنید.
+
+محدودیت عملیاتی: این Adapter timeout و سقف خروجی token دارد، اما هنوز کنترل نرخ سراسری، سقف هزینهٔ ماهانه/درخواست و retry هوشمند پیاده‌سازی نشده است. برای جلوگیری از هزینهٔ ناخواسته، کلید را با محدودیت مصرف در پنل provider بسازید و batchهای کوچک اجرا کنید. Provider پیش‌فرض همچنان `mock` است و هیچ تماس خارجی بدون تنظیم صریح `METAL_AI_AI_PROVIDER=openai-compatible` انجام نمی‌شود.
