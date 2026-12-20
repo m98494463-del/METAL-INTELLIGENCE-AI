@@ -66,7 +66,7 @@ def _render_safe_content(article: Article) -> str:
         if article.legal_basis == "excerpt_only"
         else article.extracted_text
     )
-    paragraphs = [part.strip() for part in source_text.split("\\n\\n") if part.strip()]
+    paragraphs = [part.strip() for part in source_text.split("\n\n") if part.strip()]
     rendered = [f"<p>{html.escape(paragraph)}</p>" for paragraph in paragraphs]
     rendered.append(f"<p>Source: {html.escape(article.url)}</p>")
     return "\\n".join(rendered)
