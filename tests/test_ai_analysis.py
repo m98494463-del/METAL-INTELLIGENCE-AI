@@ -99,11 +99,15 @@ def test_analysis_and_relations_are_separate_and_idempotent():
     engine, factory = _factory()
     try:
         first = _add_article(
-            factory, "https://news.example/copper-1", "Copper news",
+            factory,
+            "https://news.example/copper-1",
+            "Copper news",
             "Copper demand increased in markets.",
         )
         second = _add_article(
-            factory, "https://news.example/copper-2", "Copper production",
+            factory,
+            "https://news.example/copper-2",
+            "Copper production",
             "Copper production recovered in markets.",
         )
         provider = MockAiProvider()
