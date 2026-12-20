@@ -47,6 +47,7 @@ class RelationContext:
     article_id: UUID
     title: str | None
     excerpt: str
+    rights_scope: str = "full_text"
 
 
 @dataclass(frozen=True, slots=True)
