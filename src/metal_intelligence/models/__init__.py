@@ -17,7 +17,11 @@ from metal_intelligence.models.article import (
 )
 from metal_intelligence.models.feed import FeedEntry, FeedState
 from metal_intelligence.models.job import JOB_STATUSES, IngestionJob
-from metal_intelligence.models.review import ArticleReviewEvent, Reviewer
+from metal_intelligence.models.review import (
+    ArticleExcerptApprovalEvent,
+    ArticleReviewEvent,
+    Reviewer,
+)
 from metal_intelligence.models.source import (
     SOURCE_KIND_FEED,
     SOURCE_KIND_PAGE,
@@ -42,6 +46,7 @@ __all__ = [
     "AiProviderControl",
     "AiUsageEvent",
     "ArticleReviewEvent",
+    "ArticleExcerptApprovalEvent",
     "ArticleUrlAlias",
     "FeedEntry",
     "FeedState",
