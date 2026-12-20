@@ -72,6 +72,13 @@ def _utc_now(value: datetime | None = None) -> datetime:
     return current.astimezone(UTC)
 
 
+def _database_utc(value: datetime) -> datetime:
+    """Normalize a datetime loaded from SQLite or PostgreSQL."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
 def _positive_int(value: int, name: str, *, maximum: int | None = None) -> None:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"{name} must be a positive integer")
@@ -179,6 +186,8 @@ def _claim_next_job(
     session_factory: sessionmaker[Session],
     now: datetime,
     lease_seconds: int,
+    *,
+    current_factory: Callable[[], datetime] | None = None,
 ) -> tuple[UUID, UUID, int, int] | None:
     """Claim اتمیک با SKIP LOCKED؛ attempts همان fencing token است."""
     current = _utc_now(now)
@@ -208,6 +217,10 @@ def _claim_next_job(
             session.commit()
             return None
 
+        # The row lock may have waited longer than the initial timestamp.
+        # Start the new lease from the time the lock was actually acquired.
+        if current_factory is not None:
+            current = _utc_now(current_factory())
         job.status = "running"
         job.attempts += 1
         job.lease_expires_at = current + timedelta(seconds=lease_seconds)
@@ -328,22 +341,25 @@ class _LeaseHeartbeat:
                 raise _LeaseLostError("Job lease is no longer owned by this attempt")
         else:
             self.check()
-        current = self.current_time()
         try:
-            owner_id = session.scalar(
-                select(IngestionJob.id)
+            owner = session.scalar(
+                select(IngestionJob)
                 .where(
                     IngestionJob.id == self._job_id,
                     IngestionJob.status == "running",
                     IngestionJob.attempts == self._attempt,
-                    IngestionJob.lease_expires_at > current,
                 )
                 .with_for_update()
             )
         except Exception as exc:
             self.lost_event.set()
             raise _LeaseLostError("Job lease ownership could not be locked") from exc
-        if owner_id is None:
+        if owner is None or owner.lease_expires_at is None:
+            self.lost_event.set()
+            raise _LeaseLostError("Job lease is no longer owned by this attempt")
+        # Re-read the clock after FOR UPDATE; waiting for the lock must not
+        # validate a lease that expired while we were waiting.
+        if _database_utc(owner.lease_expires_at) <= self.current_time():
             self.lost_event.set()
             raise _LeaseLostError("Job lease is no longer owned by this attempt")
 
@@ -412,6 +428,7 @@ def _commit_job_result(
     current: datetime,
     retry_base_seconds: int,
     retry_max_seconds: int,
+    current_factory: Callable[[], datetime] | None = None,
 ) -> JobRunResult:
     """وضعیت Job را با قفل و fencing اتمیک نهایی می‌کند."""
     current = _utc_now(current)
@@ -428,12 +445,12 @@ def _commit_job_result(
         if job is None or job.lease_expires_at is None:
             session.rollback()
             return JobRunResult(status="lease_lost", job_id=job_id)
+        if current_factory is not None:
+            # Use a fresh timestamp after waiting for the row lock, including
+            # for retry backoff and terminal timestamps.
+            current = _utc_now(current_factory())
 
-        lease_expiry = job.lease_expires_at
-        if lease_expiry.tzinfo is None:
-            lease_expiry = lease_expiry.replace(tzinfo=UTC)
-        else:
-            lease_expiry = lease_expiry.astimezone(UTC)
+        lease_expiry = _database_utc(job.lease_expires_at)
         if lease_expiry <= current:
             session.rollback()
             return JobRunResult(status="lease_lost", job_id=job_id)
@@ -496,13 +513,32 @@ def run_next_job(
     if retry_max_seconds < retry_base_seconds:
         raise ValueError("retry_max_seconds must be >= retry_base_seconds")
 
-    reap_expired_jobs(session_factory, now=current)
-    claimed = _claim_next_job(session_factory, current, lease_seconds)
+    run_started_monotonic = time.monotonic()
+
+    def current_time() -> datetime:
+        if now is None:
+            return _utc_now()
+        elapsed = max(0.0, time.monotonic() - run_started_monotonic)
+        return current + timedelta(seconds=elapsed)
+
+    reap_expired_jobs(session_factory, now=current_time())
+    claimed = _claim_next_job(
+        session_factory,
+        current,
+        lease_seconds,
+        current_factory=current_time,
+    )
     if claimed is None:
         return JobRunResult(status="idle")
 
     job_id, source_id, attempt, _max_attempts = claimed
-    heartbeat = _LeaseHeartbeat(session_factory, job_id, attempt, current, lease_seconds)
+    heartbeat = _LeaseHeartbeat(
+        session_factory,
+        job_id,
+        attempt,
+        current_time(),
+        lease_seconds,
+    )
     heartbeat.start()
     deadline = time.monotonic() + job_timeout_seconds
 
@@ -548,9 +584,10 @@ def run_next_job(
         attempt,
         error_type=error_type,
         extracted_count=extracted_count,
-        current=heartbeat.current_time(),
+        current=current_time(),
         retry_base_seconds=retry_base_seconds,
         retry_max_seconds=retry_max_seconds,
+        current_factory=current_time,
     )
     if result.status == "lease_lost":
         return JobRunResult(status="lease_lost", job_id=job_id, source_id=source_id)
@@ -572,6 +609,7 @@ def run_worker_cycle(
 ) -> WorkerCycleResult:
     """یک schedule slot را enqueue کرده و Jobهای آماده را اجرا می‌کند."""
     current = _utc_now(now)
+    cycle_started_monotonic = time.monotonic()
     slot = _schedule_slot(current, poll_interval_minutes)
     if max_jobs is not None:
         _positive_int(max_jobs, "max_jobs", maximum=10_000)
@@ -588,10 +626,13 @@ def run_worker_cycle(
     processed = 0
 
     while max_jobs is None or processed < max_jobs:
+        # A cycle can outlive a lease.  Anchor every claim to monotonic elapsed
+        # time instead of reusing the cycle's initial wall-clock timestamp.
+        job_now = current + timedelta(seconds=max(0.0, time.monotonic() - cycle_started_monotonic))
         result = run_next_job(
             session_factory,
             fetcher=fetcher,
-            now=current,
+            now=job_now,
             lease_seconds=lease_seconds,
             job_timeout_seconds=job_timeout_seconds,
             retry_base_seconds=retry_base_seconds,

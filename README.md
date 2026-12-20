@@ -99,6 +99,7 @@ Worker منابع فعال را دریافت و مقاله را در جدول `a
 
 - `attempts` و `max_attempts` retry محدود را کنترل می‌کنند و backoff نمایی با `worker_retry_base_seconds` و `worker_retry_max_seconds` اعمال می‌شود.
 - `lease_expires_at` مالک اجرای Running را مشخص می‌کند. heartbeat با Session مستقل lease را تمدید می‌کند و قبل از هر commit، مالکیت attempt با `FOR UPDATE` در همان تراکنش Source بررسی می‌شود؛ Worker منقضی‌شده یا جایگزین‌شده نمی‌تواند مقاله یا وضعیت Feed را ذخیره کند.
+- زمان هر claim و نهایی‌سازی lease با elapsed monotonic تازه محاسبه می‌شود؛ timestamp اولیهٔ چرخه برای Jobهای بعدی reuse نمی‌شود و انتظار برای `FOR UPDATE` نیز در بررسی انقضا لحاظ می‌شود.
 - lease منقضی‌شده با attempt باقی‌مانده توسط claim بعدی reclaim می‌شود. اگر تمام تلاش‌ها مصرف شده باشد، reaper آن را به `failed` با `WorkerLeaseExpired` نهایی می‌کند.
 - فقط نوع خطا در `last_error_type` ذخیره می‌شود؛ URL، DSN و متن exception در Job یا خروجی CLI ثبت نمی‌شوند. `worker-once` همچنان مسیر legacy بدون صف باقی می‌ماند.
 
