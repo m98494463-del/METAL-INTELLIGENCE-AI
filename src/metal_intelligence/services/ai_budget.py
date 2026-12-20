@@ -171,9 +171,11 @@ def reserve_ai_usage(
                 )
                 or 0
             )
+            # One reservation represents one worker executing provider calls
+            # sequentially. request_count is for rate accounting, not concurrency.
             active_requests = (
                 session.scalar(
-                    select(func.coalesce(func.sum(AiUsageEvent.request_count), 0)).where(
+                    select(func.count(AiUsageEvent.id)).where(
                         AiUsageEvent.status == "reserved",
                         AiUsageEvent.lease_expires_at > now,
                     )
