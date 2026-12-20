@@ -156,3 +156,18 @@ def test_verified_claims_cannot_be_forged_with_public_dataclass_constructor():
     assert fabricated.is_verified is False
     with pytest.raises(ValueError, match="verified OIDC claims"):
         VerifiedReviewerIdentity.from_verified_claims(fabricated)
+
+
+
+def test_oidc_rejects_duplicate_claim_keys(monkeypatch):
+    verifier = _verifier(monkeypatch)
+    first = _b64(b'{"iss":"https://identity.example.test/realms/metals","iss":"https://attacker.example"}')
+    second = _b64(json.dumps(_claims(), separators=(",", ":")).encode())
+    with pytest.raises(OIDCVerificationError, match="DuplicateJSONKey"):
+        verifier.verify(f"{first}.{second}.{_b64(b'signature')}")
+
+
+def test_oidc_rejects_mismatched_authorized_party_even_with_single_audience(monkeypatch):
+    verifier = _verifier(monkeypatch)
+    with pytest.raises(OIDCVerificationError, match="AuthorizedPartyMismatch"):
+        verifier.verify(_token(_claims(azp="another-client")))
