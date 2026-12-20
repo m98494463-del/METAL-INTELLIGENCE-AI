@@ -821,3 +821,65 @@ def test_mock_provider_obeys_excerpt_only_scope(monkeypatch):
         assert analysis.extracted_data == {}
     finally:
         engine.dispose()
+
+
+
+def test_external_relation_candidates_keep_excerpt_rights_and_hide_original_title(monkeypatch):
+    engine, factory = _factory()
+    try:
+        primary = _add_article(
+            factory,
+            "https://news.example/primary-excerpt-candidate",
+            "Copper primary",
+            "Copper supply and demand are changing across markets.",
+        )
+        candidate_text = (
+            "PRIVATE_LEAD. APPROVED_CANDIDATE_EXCERPT Copper smelter output declined. "
+            "PRIVATE_TAIL."
+        )
+        candidate = _add_article(
+            factory,
+            "https://news.example/candidate-excerpt",
+            "PRIVATE ORIGINAL CANDIDATE TITLE",
+            candidate_text,
+        )
+        _approve_article(factory, primary.id, "licensed")
+        _approve_article(
+            factory, candidate.id, "excerpt_only", subject="candidate-excerpt-reviewer"
+        )
+        excerpt = "APPROVED_CANDIDATE_EXCERPT Copper smelter output declined."
+        start = candidate_text.index(excerpt)
+        identity = verified_reviewer_identity(
+            monkeypatch,
+            subject="candidate-excerpt-reviewer",
+            audience="metal-intelligence-test",
+        )
+        approve_article_excerpt(
+            factory,
+            article_id=candidate.id,
+            identity=identity,
+            excerpt=excerpt,
+            source_start=start,
+            source_end=start + len(excerpt),
+        )
+
+        provider = _CountingProvider()
+        provider.sends_data_externally = True
+        analyze_article(
+            factory,
+            primary.id,
+            provider,
+            budget_policy=_budget_policy(),
+            run_id=uuid4(),
+        )
+
+        matching = [item for item in provider.last_candidates if item.article_id == candidate.id]
+        assert len(matching) == 1
+        assert matching[0].rights_scope == "excerpt_only"
+        assert matching[0].title is None
+        assert matching[0].excerpt == excerpt
+        assert "PRIVATE_LEAD" not in matching[0].excerpt
+        assert "PRIVATE_TAIL" not in matching[0].excerpt
+        assert "PRIVATE ORIGINAL CANDIDATE TITLE" not in repr(provider.last_candidates)
+    finally:
+        engine.dispose()
