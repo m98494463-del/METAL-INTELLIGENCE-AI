@@ -4,25 +4,46 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from oidc_test_helpers import verified_reviewer_identity
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from metal_intelligence.ai import (
     AiAnalysisResult,
     AiProviderError,
+    AiTokenUsage,
     ArticleContext,
     MockAiProvider,
     RelationContext,
     RelationDecision,
+    RelationResults,
     validate_analysis_result,
     validate_relation_decisions,
 )
 from metal_intelligence.db.base import Base
-from metal_intelligence.models import Article, ArticleAnalysis, ArticleRelation, Reviewer, Source
+from metal_intelligence.models import (
+    AiUsageEvent,
+    Article,
+    ArticleAnalysis,
+    ArticleExcerptApprovalEvent,
+    ArticleRelation,
+    Reviewer,
+    Source,
+)
 from metal_intelligence.services.ai_analysis import (
     AiAnalysisError,
     analyze_article,
     analyze_articles,
+)
+from metal_intelligence.services.ai_budget import (
+    AiBudgetError,
+    AiBudgetPolicy,
+    mark_ai_usage_uncertain,
+    reserve_ai_usage,
+    settle_ai_usage,
+)
+from metal_intelligence.services.reviews import (
+    approve_article_excerpt,
 )
 
 
@@ -30,6 +51,24 @@ def _factory():
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
     return engine, sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+def _budget_policy(**overrides):
+    values = {
+        "max_input_tokens": 1000,
+        "max_output_tokens": 1000,
+        "max_requests_per_minute": 30,
+        "max_concurrent_requests": 4,
+        "per_run_spend_limit_usd": 0.10,
+        "rolling_spend_limit_usd": 1.00,
+        "rolling_window_days": 30,
+        "input_price_per_million_usd": 0.15,
+        "output_price_per_million_usd": 0.60,
+        "lease_seconds": 120,
+        "require_postgresql": False,
+    }
+    values.update(overrides)
+    return AiBudgetPolicy(**values)
 
 
 def _add_article(factory, url: str, title: str, text: str) -> Article:
@@ -73,26 +112,32 @@ class _CountingProvider:
             callback()
         if self.fail:
             raise RuntimeError("private-provider-payload")
+        excerpt_only = article.rights_scope == "excerpt_only"
         return AiAnalysisResult(
-            summary="structured summary",
-            translated_title="translated title",
-            translated_text="translated text",
-            extracted_data={"facts": [{"name": "metal", "value": "copper"}]},
+            summary="bounded summary",
+            translated_title=None if excerpt_only else "translated title",
+            translated_text=article.text if excerpt_only else "translated text",
+            extracted_data={"metal": "copper"},
+            usage=AiTokenUsage(input_tokens=200, output_tokens=100),
         )
 
     def find_relations(self, article, candidates):
         self.relation_calls += 1
         self.last_relation_article = article
         self.last_candidates = tuple(candidates)
+        usage = AiTokenUsage(input_tokens=100, output_tokens=50) if candidates else None
         if self.relation_target is None:
-            return ()
-        return (
-            RelationDecision(
-                target_id=self.relation_target,
-                relation_type="related",
-                confidence=0.75,
-                reason="test-relation",
+            return RelationResults((), usage=usage)
+        return RelationResults(
+            (
+                RelationDecision(
+                    target_id=self.relation_target,
+                    relation_type="related",
+                    confidence=0.75,
+                    reason="test-relation",
+                ),
             ),
+            usage=usage,
         )
 
 
@@ -305,7 +350,7 @@ def test_batch_reselects_article_when_its_own_hash_is_stale():
         with factory() as session:
             stored = session.get(ArticleAnalysis, first.id)
             assert stored is not None
-            assert stored.summary == "structured summary"
+            assert stored.summary == "bounded summary"
     finally:
         engine.dispose()
 
@@ -406,19 +451,19 @@ def test_ai_migration_is_single_child_of_queue_revision():
     config = Config()
     config.set_main_option("script_location", str(root / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261220_0006"]
-    revision = scripts.get_revision("20261220_0006")
+    assert scripts.get_heads() == ["20261220_0009"]
+    revision = scripts.get_revision("20261220_0009")
     assert revision is not None
-    assert revision.down_revision == "20261219_0005"
+    assert revision.down_revision == "20261220_0008"
 
 
-def _approve_article(factory, article_id, legal_basis):
+def _approve_article(factory, article_id, legal_basis, subject=None):
     from datetime import UTC, datetime
 
     with factory() as session:
         reviewer = Reviewer(
-            identity_provider="https://identity.example.test",
-            subject=f"reviewer-{uuid4()}",
+            identity_provider="https://identity.example.test/realms/metals",
+            subject=subject or f"reviewer-{uuid4()}",
             display_name="External AI reviewer",
         )
         session.add(reviewer)
@@ -458,7 +503,7 @@ def test_external_provider_requires_human_approval_and_full_text_legal_basis():
         _approve_article(factory, excerpt_only.id, "excerpt_only")
         with pytest.raises(AiAnalysisError) as error:
             analyze_article(factory, excerpt_only.id, provider)
-        assert error.value.error_type == "ExcerptOnlyBlocksFullTextExternalAI"
+        assert error.value.error_type == "ApprovedExcerptMissingOrStale"
         assert provider.analysis_calls == 0
     finally:
         engine.dispose()
@@ -495,7 +540,7 @@ def test_external_provider_candidates_must_be_approved_and_legally_cleared():
 
         provider = _CountingProvider()
         provider.sends_data_externally = True
-        analyze_article(factory, primary.id, provider)
+        analyze_article(factory, primary.id, provider, budget_policy=_budget_policy())
 
         candidate_ids = {candidate.article_id for candidate in provider.last_candidates}
         assert candidate_ids == {approved_candidate.id}
@@ -531,5 +576,373 @@ def test_relation_candidates_are_ranked_by_keyword_overlap_not_recency_alone():
         analyze_article(factory, primary.id, provider)
 
         assert [candidate.article_id for candidate in provider.last_candidates] == [relevant.id]
+    finally:
+        engine.dispose()
+
+
+def test_excerpt_only_external_ai_receives_only_reviewed_range_and_publishes_no_full_text(
+    monkeypatch,
+):
+    engine, factory = _factory()
+    try:
+        original = (
+            "PRIVATE_LEAD_NOT_APPROVED. "
+            "APPROVED_EXCERPT_START Copper supply is tightening at smelters. "
+            "Copper treatment charges continue to fall. "
+            "PRIVATE_TAIL_NOT_APPROVED."
+        )
+        article = _add_article(
+            factory,
+            "https://news.example/excerpt-rights",
+            "PRIVATE ORIGINAL TITLE",
+            original,
+        )
+        _approve_article(factory, article.id, "excerpt_only", subject="reviewer-excerpt")
+        start = original.index("APPROVED_EXCERPT_START")
+        end = original.index("PRIVATE_TAIL_NOT_APPROVED")
+        excerpt = original[start:end].strip()
+        # The approved range is exact source text; offsets exclude the boundary whitespace.
+        source_start = original.index(excerpt)
+        source_end = source_start + len(excerpt)
+        identity = verified_reviewer_identity(
+            monkeypatch, subject="reviewer-excerpt", audience="metal-intelligence-test"
+        )
+        approval = approve_article_excerpt(
+            factory,
+            article_id=article.id,
+            identity=identity,
+            excerpt=excerpt,
+            source_start=source_start,
+            source_end=source_end,
+        )
+        assert approval.source_start == source_start
+
+        provider = _CountingProvider()
+        provider.sends_data_externally = True
+        analyze_article(
+            factory, article.id, provider, budget_policy=_budget_policy(), run_id=uuid4()
+        )
+
+        assert provider.last_article.text == excerpt
+        assert provider.last_article.rights_scope == "excerpt_only"
+        assert provider.last_article.title is None
+        assert "PRIVATE_LEAD_NOT_APPROVED" not in provider.last_article.text
+        assert "PRIVATE_TAIL_NOT_APPROVED" not in provider.last_article.text
+        assert len(provider.last_article.text) <= len(excerpt)
+        assert provider.last_relation_article.title is None
+        with factory() as session:
+            stored = session.get(Article, article.id)
+            assert stored.approved_excerpt == excerpt
+            assert stored.excerpt_source_hash is not None
+            assert session.get(ArticleAnalysis, article.id) is not None
+            excerpt_events = session.scalars(
+                select(ArticleExcerptApprovalEvent).where(
+                    ArticleExcerptApprovalEvent.article_id == article.id
+                )
+            ).all()
+            assert len(excerpt_events) == 1
+            assert excerpt_events[0].approved_excerpt == excerpt
+            assert excerpt_events[0].reviewer_id == stored.excerpt_reviewed_by
+    finally:
+        engine.dispose()
+
+
+def test_ai_budget_ledger_settles_actual_usage_and_preserves_redacted_telemetry():
+    engine, factory = _factory()
+    try:
+        article = _add_article(
+            factory,
+            "https://news.example/budget",
+            "Budget",
+            "Copper markets.",
+        )
+        policy = _budget_policy()
+        run_id = uuid4()
+        reservation = reserve_ai_usage(
+            factory,
+            run_id=run_id,
+            article_id=article.id,
+            provider="openai-compatible",
+            model="test-model",
+            request_count=1,
+            policy=policy,
+        )
+        actual = settle_ai_usage(
+            factory,
+            reservation=reservation,
+            input_tokens=400,
+            output_tokens=200,
+            policy=policy,
+        )
+        assert actual > 0
+        with factory() as session:
+            event = session.get(AiUsageEvent, reservation.event_id)
+            assert event.status == "completed"
+            assert event.input_tokens == 400
+            assert event.output_tokens == 200
+            assert event.actual_cost_microusd == actual
+            assert event.article_id == article.id
+            assert event.run_id == run_id
+            assert not hasattr(event, "prompt")
+            assert not hasattr(event, "article_text")
+    finally:
+        engine.dispose()
+
+
+def test_ai_budget_reservations_enforce_rate_and_concurrency_limits():
+    engine, factory = _factory()
+    try:
+        article = _add_article(
+            factory,
+            "https://news.example/budget-limits",
+            "Budget limits",
+            "Copper markets.",
+        )
+        run_id = uuid4()
+        policy = _budget_policy(max_requests_per_minute=30, max_concurrent_requests=1)
+        first = reserve_ai_usage(
+            factory,
+            run_id=run_id,
+            article_id=article.id,
+            provider="openai-compatible",
+            model="test-model",
+            request_count=1,
+            policy=policy,
+        )
+        with pytest.raises(AiBudgetError, match="concurrency limit"):
+            reserve_ai_usage(
+                factory,
+                run_id=run_id,
+                article_id=article.id,
+                provider="openai-compatible",
+                model="test-model",
+                request_count=1,
+                policy=policy,
+            )
+        mark_ai_usage_uncertain(factory, reservation=first, error_code="simulated_timeout")
+        with factory() as session:
+            event = session.get(AiUsageEvent, first.event_id)
+            assert event.status == "uncertain"
+            assert event.error_code == "simulated_timeout"
+            assert event.actual_cost_microusd is None
+            assert event.reserved_cost_microusd > 0
+    finally:
+        engine.dispose()
+
+
+def test_ai_budget_fails_closed_when_maximum_reservation_exceeds_run_ceiling():
+    engine, factory = _factory()
+    try:
+        article = _add_article(
+            factory,
+            "https://news.example/budget-ceiling",
+            "Budget ceiling",
+            "Copper markets.",
+        )
+        policy = _budget_policy(per_run_spend_limit_usd=0.00001)
+        with pytest.raises(AiBudgetError, match="per-run spend ceiling"):
+            reserve_ai_usage(
+                factory,
+                run_id=uuid4(),
+                article_id=article.id,
+                provider="openai-compatible",
+                model="test-model",
+                request_count=1,
+                policy=policy,
+            )
+        with factory() as session:
+            assert session.scalars(select(AiUsageEvent)).all() == []
+    finally:
+        engine.dispose()
+
+
+def test_ai_budget_reservations_enforce_distributed_requests_per_minute_limit():
+    engine, factory = _factory()
+    try:
+        article = _add_article(
+            factory,
+            "https://news.example/budget-rate",
+            "Budget rate",
+            "Copper markets.",
+        )
+        policy = _budget_policy(max_requests_per_minute=1, max_concurrent_requests=4)
+        reserve_ai_usage(
+            factory,
+            run_id=uuid4(),
+            article_id=article.id,
+            provider="openai-compatible",
+            model="test-model",
+            request_count=1,
+            policy=policy,
+        )
+        with pytest.raises(AiBudgetError, match="rate limit"):
+            reserve_ai_usage(
+                factory,
+                run_id=uuid4(),
+                article_id=article.id,
+                provider="openai-compatible",
+                model="test-model",
+                request_count=1,
+                policy=policy,
+            )
+    finally:
+        engine.dispose()
+
+
+def test_mock_provider_obeys_excerpt_only_scope(monkeypatch):
+    engine, factory = _factory()
+    try:
+        original = "PRIVATE_PREFIX. APPROVED_PASSAGE Copper demand is increasing. PRIVATE_SUFFIX."
+        article = _add_article(
+            factory,
+            "https://news.example/mock-excerpt",
+            "Original article title",
+            original,
+        )
+        _approve_article(factory, article.id, "excerpt_only", subject="mock-reviewer")
+        excerpt = "APPROVED_PASSAGE Copper demand is increasing."
+        start = original.index(excerpt)
+        identity = verified_reviewer_identity(
+            monkeypatch, subject="mock-reviewer", audience="metal-intelligence-test"
+        )
+        approve_article_excerpt(
+            factory,
+            article_id=article.id,
+            identity=identity,
+            excerpt=excerpt,
+            source_start=start,
+            source_end=start + len(excerpt),
+        )
+
+        analysis = analyze_article(factory, article.id, MockAiProvider())
+
+        assert analysis.summary == excerpt
+        assert analysis.translated_title is None
+        assert analysis.translated_text == excerpt
+        assert analysis.extracted_data == {}
+    finally:
+        engine.dispose()
+
+
+def test_external_relation_candidates_keep_excerpt_rights_and_hide_original_title(monkeypatch):
+    engine, factory = _factory()
+    try:
+        primary = _add_article(
+            factory,
+            "https://news.example/primary-excerpt-candidate",
+            "Copper primary",
+            "Copper supply and demand are changing across markets.",
+        )
+        candidate_text = (
+            "PRIVATE_LEAD. APPROVED_CANDIDATE_EXCERPT Copper smelter output declined. PRIVATE_TAIL."
+        )
+        candidate = _add_article(
+            factory,
+            "https://news.example/candidate-excerpt",
+            "PRIVATE ORIGINAL CANDIDATE TITLE",
+            candidate_text,
+        )
+        _approve_article(factory, primary.id, "licensed")
+        _approve_article(
+            factory, candidate.id, "excerpt_only", subject="candidate-excerpt-reviewer"
+        )
+        excerpt = "APPROVED_CANDIDATE_EXCERPT Copper smelter output declined."
+        start = candidate_text.index(excerpt)
+        identity = verified_reviewer_identity(
+            monkeypatch,
+            subject="candidate-excerpt-reviewer",
+            audience="metal-intelligence-test",
+        )
+        approve_article_excerpt(
+            factory,
+            article_id=candidate.id,
+            identity=identity,
+            excerpt=excerpt,
+            source_start=start,
+            source_end=start + len(excerpt),
+        )
+
+        provider = _CountingProvider()
+        provider.sends_data_externally = True
+        analyze_article(
+            factory,
+            primary.id,
+            provider,
+            budget_policy=_budget_policy(),
+            run_id=uuid4(),
+        )
+
+        matching = [item for item in provider.last_candidates if item.article_id == candidate.id]
+        assert len(matching) == 1
+        assert matching[0].rights_scope == "excerpt_only"
+        assert matching[0].title is None
+        assert matching[0].excerpt == excerpt
+        assert "PRIVATE_LEAD" not in matching[0].excerpt
+        assert "PRIVATE_TAIL" not in matching[0].excerpt
+        assert "PRIVATE ORIGINAL CANDIDATE TITLE" not in repr(provider.last_candidates)
+    finally:
+        engine.dispose()
+
+
+def test_external_ai_budget_fails_closed_on_sqlite_by_default():
+    engine, factory = _factory()
+    try:
+        article = _add_article(
+            factory,
+            "https://news.example/sqlite-budget-disabled",
+            "SQLite budget must be disabled",
+            "Copper markets.",
+        )
+        policy = _budget_policy(require_postgresql=True)
+        with pytest.raises(AiBudgetError, match="PostgreSQL is required"):
+            reserve_ai_usage(
+                factory,
+                run_id=uuid4(),
+                article_id=article.id,
+                provider="openai-compatible",
+                model="test-model",
+                request_count=1,
+                policy=policy,
+            )
+        with factory() as session:
+            assert session.scalars(select(AiUsageEvent)).all() == []
+    finally:
+        engine.dispose()
+
+
+def test_sequential_analysis_calls_consume_one_concurrency_slot():
+    engine, factory = _factory()
+    try:
+        article = _add_article(
+            factory,
+            "https://news.example/budget-sequential",
+            "Sequential analysis",
+            "Copper markets.",
+        )
+        policy = _budget_policy(
+            max_requests_per_minute=30,
+            max_concurrent_requests=1,
+        )
+        reservation = reserve_ai_usage(
+            factory,
+            run_id=uuid4(),
+            article_id=article.id,
+            provider="openai-compatible",
+            model="test-model",
+            request_count=2,
+            policy=policy,
+        )
+        assert reservation.request_count == 2
+
+        with pytest.raises(AiBudgetError, match="concurrency limit"):
+            reserve_ai_usage(
+                factory,
+                run_id=uuid4(),
+                article_id=article.id,
+                provider="openai-compatible",
+                model="test-model",
+                request_count=1,
+                policy=policy,
+            )
     finally:
         engine.dispose()

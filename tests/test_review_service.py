@@ -69,6 +69,7 @@ def test_verified_reviewer_approval_updates_article_and_audit(session_factory):
         decision="approved",
         note="Source and summary checked.",
         legal_basis="licensed",
+        allow_operator_identity=True,
     )
 
     assert result.article_id == article_id
@@ -100,6 +101,31 @@ def test_unregistered_or_inactive_identity_cannot_review(session_factory):
             ),
             decision="approved",
             legal_basis="licensed",
+            allow_operator_identity=True,
+        )
+
+    with session_factory() as session:
+        assert session.get(Article, article_id).review_status == "pending"
+        assert session.scalars(select(ArticleReviewEvent)).all() == []
+
+
+def test_inactive_reviewer_cannot_review(session_factory):
+    article_id, reviewer_id = create_article_and_reviewer(session_factory)
+    with session_factory() as session:
+        reviewer = session.get(Reviewer, reviewer_id)
+        reviewer.is_active = False
+        session.commit()
+
+    with pytest.raises(UnknownReviewerError):
+        decide_article_review(
+            session_factory,
+            article_id=article_id,
+            identity=VerifiedReviewerIdentity(
+                issuer="https://identity.example.test", subject="user-123"
+            ),
+            decision="approved",
+            legal_basis="licensed",
+            allow_operator_identity=True,
         )
 
     with session_factory() as session:
@@ -118,6 +144,7 @@ def test_rejection_requires_a_reason(session_factory):
                 issuer="https://identity.example.test", subject="user-123"
             ),
             decision="rejected",
+            allow_operator_identity=True,
         )
 
 
@@ -151,6 +178,7 @@ def test_articles_without_extracted_text_cannot_be_reviewed(session_factory):
             ),
             decision="approved",
             legal_basis="licensed",
+            allow_operator_identity=True,
         )
 
     with session_factory() as session:
@@ -167,6 +195,7 @@ def test_review_decision_is_final_and_cannot_be_overwritten(session_factory):
         identity=identity,
         decision="approved",
         legal_basis="licensed",
+        allow_operator_identity=True,
     )
 
     with pytest.raises(ArticleAlreadyReviewedError):
@@ -176,6 +205,7 @@ def test_review_decision_is_final_and_cannot_be_overwritten(session_factory):
             identity=identity,
             decision="rejected",
             note="Changed my mind.",
+            allow_operator_identity=True,
         )
 
     with session_factory() as session:
@@ -193,6 +223,7 @@ def test_approval_requires_a_legal_basis(session_factory):
                 issuer="https://identity.example.test", subject="user-123"
             ),
             decision="approved",
+            allow_operator_identity=True,
         )
 
     with session_factory() as session:
@@ -211,6 +242,7 @@ def test_approval_rejects_unknown_legal_basis(session_factory):
             ),
             decision="approved",
             legal_basis="because_i_said_so",
+            allow_operator_identity=True,
         )
 
 
@@ -225,6 +257,7 @@ def test_approval_records_legal_basis_in_article_and_audit(session_factory):
         ),
         decision="approved",
         legal_basis="fair_use",
+        allow_operator_identity=True,
     )
 
     assert result.legal_basis == "fair_use"
@@ -248,6 +281,7 @@ def test_rejection_never_stores_a_legal_basis(session_factory):
         decision="rejected",
         note="Unauthorized reproduction.",
         legal_basis="licensed",
+        allow_operator_identity=True,
     )
 
     assert result.legal_basis is None
@@ -319,6 +353,7 @@ def test_deleting_article_with_review_history_is_restricted(session_factory):
         decision="rejected",
         note="Not publishable.",
         legal_basis=None,
+        allow_operator_identity=True,
     )
 
     with session_factory() as session:
@@ -337,3 +372,26 @@ def test_deleting_article_with_review_history_is_restricted(session_factory):
         ).all()
         # رویداد ممیزی حفظ شده است.
         assert len(events) == 1
+
+
+def test_unverified_identity_is_rejected_without_explicit_operator_mode(session_factory):
+    article_id, _ = create_article_and_reviewer(session_factory)
+    with pytest.raises(UnknownReviewerError, match="cryptographically verified"):
+        decide_article_review(
+            session_factory,
+            article_id=article_id,
+            identity=VerifiedReviewerIdentity(
+                issuer="https://identity.example.test", subject="user-123"
+            ),
+            decision="approved",
+            legal_basis="licensed",
+        )
+
+
+def test_verified_identity_cannot_be_asserted_by_raw_boolean():
+    with pytest.raises(TypeError):
+        VerifiedReviewerIdentity(
+            issuer="https://identity.example.test",
+            subject="attacker",
+            verified=True,
+        )

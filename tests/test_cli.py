@@ -179,7 +179,7 @@ def test_reviewer_register_command_persists_reviewer(monkeypatch, capsys, sqlite
 
 def test_review_command_records_approval(monkeypatch, capsys, sqlite_engine):
     article_id, issuer, subject = _create_reviewed_article(sqlite_engine)
-    monkeypatch.setattr(cli, "create_database_engine", lambda: sqlite_engine)
+    monkeypatch.setattr(cli, "create_database_engine", lambda *_args, **_kwargs: sqlite_engine)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -217,7 +217,7 @@ def test_review_command_records_approval(monkeypatch, capsys, sqlite_engine):
 
 def test_review_command_approval_without_legal_basis_fails(monkeypatch, capsys, sqlite_engine):
     article_id, issuer, subject = _create_reviewed_article(sqlite_engine)
-    monkeypatch.setattr(cli, "create_database_engine", lambda: sqlite_engine)
+    monkeypatch.setattr(cli, "create_database_engine", lambda *_args, **_kwargs: sqlite_engine)
     monkeypatch.setattr(
         sys,
         "argv",

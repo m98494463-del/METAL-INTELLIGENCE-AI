@@ -137,6 +137,10 @@ def test_openai_compatible_ai_requires_secret_and_https():
         ai_api_key=SecretStr("provider-secret"),
         ai_model="gpt-4.1-mini",
         ai_base_url="https://gateway.example.test/v1/",
+        ai_input_price_per_million_usd=0.15,
+        ai_output_price_per_million_usd=0.60,
+        ai_per_run_spend_limit_usd=2.0,
+        ai_rolling_spend_limit_usd=25.0,
     )
     assert configured.ai_base_url == "https://gateway.example.test/v1"
     assert "provider-secret" not in repr(configured)
@@ -158,3 +162,25 @@ def test_ai_output_limits_are_bounded():
             database_url=SecretStr("postgresql+psycopg://user:pass@localhost/db"),
             ai_timeout_seconds=121,
         )
+
+
+def test_external_ai_rejects_non_finite_prices_and_spend_limits():
+    database_url = SecretStr("postgresql+psycopg://user:pass@localhost/db")
+    required = {
+        "ai_provider": "openai-compatible",
+        "ai_api_key": SecretStr("provider-secret"),
+        "ai_input_price_per_million_usd": 0.15,
+        "ai_output_price_per_million_usd": 0.60,
+        "ai_per_run_spend_limit_usd": 2.0,
+        "ai_rolling_spend_limit_usd": 25.0,
+    }
+    for field in (
+        "ai_input_price_per_million_usd",
+        "ai_output_price_per_million_usd",
+        "ai_per_run_spend_limit_usd",
+        "ai_rolling_spend_limit_usd",
+    ):
+        invalid = dict(required)
+        invalid[field] = float("nan")
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, database_url=database_url, **invalid)

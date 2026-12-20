@@ -352,7 +352,7 @@ def test_queue_migration_is_the_single_child_of_feed_revision():
     config = Config()
     config.set_main_option("script_location", str(root / "migrations"))
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ["20261220_0006"]
+    assert scripts.get_heads() == ["20261220_0009"]
     revision = scripts.get_revision("20261219_0005")
     assert revision is not None
     assert revision.down_revision == "20261218_0005"

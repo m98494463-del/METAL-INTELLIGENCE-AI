@@ -13,6 +13,8 @@ from metal_intelligence.ai.provider import (
 
 class _Response:
     def __init__(self, payload):
+        if "choices" in payload:
+            payload.setdefault("usage", {"prompt_tokens": 12, "completion_tokens": 3})
         self.payload = json.dumps(payload).encode()
 
     def __enter__(self):
@@ -289,3 +291,23 @@ def test_relation_confidence_is_bounded_and_finite(monkeypatch, confidence):
             RelationContext(uuid4(), "Source", "excerpt"),
             [RelationContext(candidate_id, "Candidate", "excerpt")],
         )
+
+
+def test_provider_rejects_serialized_input_over_conservative_byte_ceiling(monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise AssertionError("oversized request must be rejected before network")
+
+    monkeypatch.setattr("metal_intelligence.ai.openai_compatible._open_request", fail)
+    provider = OpenAICompatibleProvider(
+        api_key="test-secret",
+        model="test-model",
+        max_input_tokens=256,
+    )
+    article = ArticleContext(
+        uuid4(),
+        "Copper",
+        "متن " * 1000,
+        "https://example.test/a",
+    )
+    with pytest.raises(AiProviderError, match="ProviderInputTooLarge"):
+        provider.analyze(article)

@@ -6,7 +6,7 @@
 
 - مرحلهٔ ۲: دریافت امن HTTP(S)، محدودسازی منابع و دفاع چندلایه در برابر SSRF.
 - مرحلهٔ ۳: استخراج محتوا، مدل‌های Article و URL Alias و Worker idempotent.
-- مرحلهٔ ۴: در حال پیاده‌سازی — تأیید انسانی و ایجاد کنترل‌شدهٔ WordPress Draft.
+- مرحلهٔ ۴: پیاده‌سازی شده — بازبینی انسانی، کنترل حقوق، OIDC/JWKS، گزیدهٔ تأییدشده و ایجاد idempotent WordPress Draft؛ استقرار نهایی به تنظیم اسرار و سرویس‌های محیط مقصد نیاز دارد.
 
 ## اصول غیرقابل‌مذاکره
 
@@ -61,8 +61,9 @@ cp .env.example .env
 | اجرای Worker با سقف منابع | uv run --locked python -m metal_intelligence worker-once --limit 10 |
 | اجرای یک چرخهٔ صف پایدار | uv run --locked python -m metal_intelligence worker --max-jobs 20 |
 | ثبت یا فعال‌سازی بازبین | uv run --locked python -m metal_intelligence reviewer-register --issuer <issuer> --subject <subject> --display-name <name> |
-| ثبت تصمیم بازبینی | uv run --locked python -m metal_intelligence review --article-id <uuid> --issuer <issuer> --subject <subject> --decision approve --legal-basis licensed |
-| رد مقاله (note اجباری) | uv run --locked python -m metal_intelligence review --article-id <uuid> --issuer <issuer> --subject <subject> --decision reject --note <دلیل> |
+| ثبت تصمیم بازبینی در تولید | `METAL_AI_OIDC_ID_TOKEN="$SHORT_LIVED_ID_TOKEN" uv run --locked python -m metal_intelligence review --article-id <uuid> --decision approve --legal-basis licensed` |
+| رد مقاله در تولید (note اجباری) | `METAL_AI_OIDC_ID_TOKEN="$SHORT_LIVED_ID_TOKEN" uv run --locked python -m metal_intelligence review --article-id <uuid> --decision reject --note <دلیل>` |
+| ثبت محدودهٔ گزیدهٔ مجاز | `METAL_AI_OIDC_ID_TOKEN="$SHORT_LIVED_ID_TOKEN" uv run --locked python -m metal_intelligence excerpt-approve --article-id <uuid> --start-offset <n> --end-offset <n>` |
 | ایجاد WordPress Draft | uv run --locked python -m metal_intelligence publish-draft --article-id <uuid> |
 | ثبت منبع صفحه | uv run --locked python -m metal_intelligence source-add --name <name> --url <url> |
 | ثبت منبع feed | uv run --locked python -m metal_intelligence source-add --name <name> --url <url> --kind feed |
@@ -116,13 +117,13 @@ METAL_AI_WORKER_RETRY_MAX_SECONDS=3600
 
 Migration صف (`20261219_0005`) فرزند مستقیم Migration RSS/Atom (`20261218_0005`) است و زنجیرهٔ واحد می‌سازد. تغییرات retention و Content Hash مربوط به PR #9 در این مرحله منتقل نشده‌اند.
 
-## مرحلهٔ ۳: مغز هوش مصنوعی (provider-neutral + mock)
+## مرحلهٔ ۳: مغز هوش مصنوعی (provider-neutral، Mock پیش‌فرض و OpenAI-compatible)
 
-لایهٔ `ai.provider` یک contract مستقل از provider برای خلاصه‌سازی، ترجمه، استخراج اطلاعات ساخت‌یافته و تشخیص رابطه بین مقالات تعریف می‌کند. در این مرحله فقط `MockAiProvider` فعال است و هیچ درخواست API خارجی ارسال نمی‌شود. `summary` خروجی Mock با `[mock]` و فیلدهای ترجمه با `[mock-fa]` علامت‌گذاری شده‌اند؛ هیچ‌کدام ترجمهٔ واقعی یا درک معنایی مدل محسوب نمی‌شوند.
+لایهٔ `ai.provider` یک contract مستقل از provider برای خلاصه‌سازی، ترجمه، استخراج اطلاعات ساخت‌یافته و تشخیص رابطه بین مقالات تعریف می‌کند. `MockAiProvider` همچنان Provider پیش‌فرض و آفلاین است؛ یک Adapter واقعی `openai-compatible` نیز برای APIهای پیاده‌ساز `POST /chat/completions` اضافه شده و فقط با انتخاب صریح Provider و تنظیم کلید API فعال می‌شود. در حالت Mock، `summary` با `[mock]` و فیلدهای ترجمه با `[mock-fa]` علامت‌گذاری می‌شوند؛ این خروجی‌ها ترجمهٔ واقعی یا درک معنایی مدل نیستند.
 
-تحلیل هر مقاله در جدول `article_analyses` و روابط canonical در `article_relations` ذخیره می‌شود؛ اطلاعات استخراج‌شده در `extracted_data` JSON است. hash ورودی فقط شامل شناسه و محتوای همان مقاله، نام Provider، مدل و نسخهٔ prompt است؛ اضافه‌شدن یا تغییر مقالهٔ کاندید، خلاصه و ترجمهٔ مقاله‌های قبلی را باطل نمی‌کند. تحلیل اصلی (`analyze`) از کشف روابط (`find_relations`) جداست. برای روابط، حداکثر ۱۰۰ رکورد تازه به‌صورت محلی بررسی می‌شود؛ فقط حداکثر ۱۵ کاندید با هم‌پوشانی کلیدواژه انتخاب می‌شوند و برای هرکدام عنوان و گزیدهٔ حداکثر ۵۰۰ نویسه به Provider می‌رسد. متن اصلی تحلیل پیش از Provider به ۳۲٬۰۰۰ نویسه محدود است و کل زمینهٔ روابط سقف ۱۰٬۰۰۰ نویسه دارد. این سقف‌ها نویسه‌ای هستند، نه token؛ سقف token-specific باید در Adapter واقعی با tokenizer مدل اعمال شود. روابط به‌صورت canonical و یکتا با `source_article_id` (صاحب تصمیم) ذخیره می‌شوند؛ بازتحلیل یک مقاله فقط تصمیم‌های همان صاحب را جایگزین می‌کند.
+تحلیل هر مقاله در جدول `article_analyses` و روابط canonical در `article_relations` ذخیره می‌شود؛ اطلاعات استخراج‌شده در `extracted_data` JSON است. hash ورودی فقط شامل شناسه و محتوای همان مقاله، نام Provider، مدل و نسخهٔ prompt است؛ اضافه‌شدن یا تغییر مقالهٔ کاندید، خلاصه و ترجمهٔ مقاله‌های قبلی را باطل نمی‌کند. تحلیل اصلی (`analyze`) از کشف روابط (`find_relations`) جداست. برای روابط، حداکثر ۱۰۰ رکورد تازه به‌صورت محلی بررسی می‌شود؛ فقط حداکثر ۱۵ کاندید با هم‌پوشانی کلیدواژه انتخاب می‌شوند و برای هرکدام عنوان و گزیدهٔ حداکثر ۵۰۰ نویسه به Provider می‌رسد. متن اصلی تحلیل پیش از Provider به ۳۲٬۰۰۰ نویسه محدود است و کل زمینهٔ روابط سقف ۱۰٬۰۰۰ نویسه دارد. در لایهٔ سرویس، متن و context به سقف نویسه‌ای محدود می‌شوند؛ Adapter پیش از ارسال، اندازهٔ بایتِ بدنهٔ سریال‌شده را به‌عنوان سقف محافظه‌کارانه کنترل می‌کند. Provider باید prompt/completion token usage واقعی را برگرداند و این usage پس از هر درخواست در برابر رزرو هزینه و سقف token بررسی می‌شود؛ tokenizer محلی برای تخمین پیش از ارسال استفاده نمی‌شود. روابط به‌صورت canonical و یکتا با `source_article_id` (صاحب تصمیم) ذخیره می‌شوند؛ بازتحلیل یک مقاله فقط تصمیم‌های همان صاحب را جایگزین می‌کند.
 
-هر Provider ناشناخته به‌طور پیش‌فرض خارجی فرض می‌شود. Provider خارجی فقط در صورت تأیید انسانی مقاله و داشتن `legal_basis` از نوع `licensed`، `permission`، `fair_use` یا `public_domain` می‌تواند متن کامل مقاله را دریافت کند. `excerpt_only` برای پردازش متن کامل خارجی کافی نیست و تا پیاده‌سازی گردش‌کار گزیدهٔ تأییدشده مسدود است؛ مقاله‌های کاندید نیز باید همین گیت را بگذرانند. Provider محلی باید صریحاً `sends_data_externally = False` اعلام کند. Provider پیش‌فرض همچنان Mock است و Adapter خارجی فقط با انتخاب صریح `openai-compatible` فعال می‌شود.
+هر Provider ناشناخته به‌طور پیش‌فرض خارجی فرض می‌شود. Provider خارجی فقط در صورت تأیید انسانی مقاله و داشتن `legal_basis` از نوع `licensed`، `permission`، `fair_use` یا `public_domain` می‌تواند متن کامل مقاله را دریافت کند. مبنای `excerpt_only` فقط پس از ثبت گزیدهٔ دقیق و provenance تأییدشده مجاز است؛ Provider فقط همان گزیده را دریافت می‌کند و مقاله‌های کاندید نیز باید مجوز و گزیدهٔ معتبر خود را داشته باشند. Provider محلی باید صریحاً `sends_data_externally = False` اعلام کند. Provider پیش‌فرض همچنان Mock است و Adapter خارجی فقط با انتخاب صریح `openai-compatible` فعال می‌شود.
 
 فرمان‌های اپراتوری:
 
@@ -131,7 +132,7 @@ uv run --locked python -m metal_intelligence ai-analyze --article-id <uuid>
 uv run --locked python -m metal_intelligence ai-analyze --limit 20
 ~~~
 
-تنظیمات اختیاری `METAL_AI_AI_PROVIDER=mock` و `METAL_AI_AI_MODEL=mock-v1` است. batch فقط مقاله‌های بدون تحلیل یا دارای hash قدیمی را انتخاب می‌کند و `--limit` بعد از این فیلتر اعمال می‌شود؛ مقاله‌های دارای تحلیل موفق سهمیه را مصرف نمی‌کنند. تحلیل derived-data وضعیت بازبینی، Audit یا عملیات WordPress را تغییر نمی‌دهد و ایجاد Draft یا انتشار عمومی خودکار را فعال نمی‌کند. تنظیمات و safeguards مربوط به Provider خارجی در بخش «اتصال به API سازگار با OpenAI» آمده است؛ کنترل نرخ سراسری و سقف هزینهٔ application-level هنوز پیاده‌سازی نشده‌اند. Migration `20261220_0006` فرزند `20261219_0005` است.
+تنظیمات پیش‌فرض `METAL_AI_AI_PROVIDER=mock` و `METAL_AI_AI_MODEL=mock-v1` است. برای استفاده از API خارجی، بخش «اتصال به API سازگار با OpenAI» و کنترل‌های سخت‌گیرانهٔ حقوقی/بودجه را دنبال کنید. batch فقط مقاله‌های بدون تحلیل یا دارای hash قدیمی را انتخاب می‌کند و `--limit` بعد از این فیلتر اعمال می‌شود؛ مقاله‌های دارای تحلیل موفق سهمیه را مصرف نمی‌کنند. تحلیل derived-data وضعیت بازبینی، Audit یا عملیات WordPress را تغییر نمی‌دهد و ایجاد Draft یا انتشار عمومی خودکار را فعال نمی‌کند. تنظیمات و safeguards مربوط به Provider خارجی در بخش «اتصال به API سازگار با OpenAI» آمده است؛ رزرو تراکنشی PostgreSQL، کنترل نرخ و هم‌زمانی، سقف هزینهٔ هر run و سقف rolling در لایهٔ برنامه اعمال می‌شوند. Migration `20261220_0006` فرزند `20261219_0005` است؛ migrationهای سخت‌سازی حقوق/گزیده و ledger بودجه به‌ترتیب تا `20261220_0009` ادامه دارند.
 
 ## مرحلهٔ ۴: بازبینی انسانی و WordPress Draft
 
@@ -139,11 +140,11 @@ uv run --locked python -m metal_intelligence ai-analyze --limit 20
 
 چرخه‌های وضعیت مقاله و WordPress جدا هستند: `Article.status` فقط وضعیت دریافت/استخراج داخلی را ثبت می‌کند. ساخت WordPress Draft این مقدار را از `extracted` تغییر نمی‌دهد؛ مقدار `published` فقط برای انتشار عمومیِ صریحاً تأییدشده رزرو است. وضعیت عملیات سمت WordPress فقط در `wordpress_publications.status` نگهداری می‌شود (`creating`، `uncertain`، `conflict`، `failed` یا `created`). بنابراین `created` در جدول انتشار به معنی Draft ساخته‌شده است، نه انتشار عمومی مقاله.
 
-`VerifiedReviewerIdentity` فقط باید در لایهٔ مورداعتماد برنامه از claims توکن امضاشده و اعتبارسنجی‌شده ساخته شود. فرمان‌های `reviewer-register` و `review` یک **گردش‌کار اپراتوری با اعتماد به محیط اجرای CLI** هستند، نه احراز هویت مستقل بازبین: مقادیر `--issuer` و `--subject` امضا یا از IdP اعتبارسنجی نمی‌شوند و هر فردی که به اجرای CLI دسترسی داشته باشد و شناسهٔ یک بازبین ثبت‌شده را بداند، می‌تواند تصمیم را به نام همان بازبین ثبت کند. این سامانه تا پیاده‌سازی اعتبارسنجی واقعی هویت (OIDC/middleware) نباید به‌عنوان سامانهٔ بازبینی با هویت تأییدشده ارائه شود؛ مسئولیت صحت `issuer` و `subject` با اپراتور اجراکننده است. قبل از قرار دادن این سرویس پشت HTTP عمومی، احراز هویت و مجوزدهی بالادستی باید پیاده‌سازی و آزموده شود.
+`VerifiedReviewerIdentity` فقط از claims خروجی `OIDCVerifier` که امضا، issuer، audience، تاریخ اعتبار و نقش را بررسی کرده ساخته می‌شود. در محیط تولید، فرمان `review` بدون توکن معتبر در متغیر `METAL_AI_OIDC_ID_TOKEN` fail-closed است؛ مسیر خام `--issuer` و `--subject` فقط برای عملیات اپراتوری در محیط غیرتولیدی قابل استفاده است. فرمان `reviewer-register` همچنان یک عملیات provision مدیریتی است و باید فقط توسط اپراتور مورداعتماد اجرا شود. قبل از قرار دادن سرویس پشت HTTP عمومی، endpoint احراز هویت‌شده، مدیریت session/CSRF و مجوزدهی درخواست باید در لایهٔ وب طراحی و آزموده شود؛ این مخزن endpoint عمومی review ارائه نمی‌کند.
 
 تأیید یک مقاله بدون اعلام مبنای حقوقی پذیرفته نمی‌شود. `legal_basis` باید یکی از `licensed`، `permission`، `fair_use`، `public_domain` یا `excerpt_only` باشد؛ در سطح دیتابیس نیز constraint تأیید بدون مبنای حقوقی و رد همراه با مبنای حقوقی را رد می‌کند و مقدار در رویداد ممیزی هم ثبت می‌شود.
 
-تا پیاده‌سازی فیلد و گردش‌کار «گزیدهٔ تأییدشده»، انتشار مقاله با مبنای `excerpt_only` مسدود است: `publish-draft` با `ExcerptPublicationBlockedError` رد می‌شود، درخواستی به WordPress نمی‌رود و رکورد عملیاتی ساخته نمی‌شود؛ retry این خطا را رفع نمی‌کند.
+مقالهٔ `excerpt_only` تا ثبت گزیدهٔ دقیق با provenance شامل URL منبع، offsetهای متن اصلی، hash متن، بازبین و timestamp قابل انتشار نیست؛ هر بار تأیید گزیده در جدول ممیزی append-only `article_excerpt_approval_events` حفظ می‌شود. فرمان excerpt-approve فقط با توکن OIDC معتبر و نقش بازبین این گزیده را ثبت می‌کند. پس از آن WordPress فقط همان گزیدهٔ تأییدشده را دریافت می‌کند؛ متن کامل، عنوان اصلی و بخش‌های خارج از محدوده ارسال نمی‌شوند.
 
 تنظیمات WordPress اختیاری‌اند و از Environment خوانده می‌شوند:
 
@@ -220,6 +221,14 @@ METAL_AI_AI_API_KEY=<secret>
 METAL_AI_AI_BASE_URL=https://api.openai.com/v1
 METAL_AI_AI_TIMEOUT_SECONDS=45
 METAL_AI_AI_MAX_OUTPUT_TOKENS=4096
+METAL_AI_AI_MAX_INPUT_TOKENS=12000
+METAL_AI_AI_MAX_REQUESTS_PER_MINUTE=30
+METAL_AI_AI_MAX_CONCURRENT_REQUESTS=4
+METAL_AI_AI_PER_RUN_SPEND_LIMIT_USD=<numeric-budget>
+METAL_AI_AI_ROLLING_SPEND_LIMIT_USD=<numeric-budget>
+METAL_AI_AI_ROLLING_WINDOW_DAYS=30
+METAL_AI_AI_INPUT_PRICE_PER_MILLION_USD=<current-provider-price>
+METAL_AI_AI_OUTPUT_PRICE_PER_MILLION_USD=<current-provider-price>
 ~~~
 
 سپس فرمان زیر را اجرا کنید:
@@ -230,8 +239,51 @@ uv run --locked python -m metal_intelligence ai-analyze --article-id <uuid>
 uv run --locked python -m metal_intelligence ai-analyze --limit 10
 ~~~
 
-Adapter از مسیر استاندارد `POST /chat/completions` و خروجی JSON استفاده می‌کند و برای endpointهای سازگار دیگر می‌توان `AI_BASE_URL` را تغییر داد. آدرس endpoint باید HTTPS باشد. redirectهای خودکار دنبال نمی‌شوند تا `Authorization` و دادهٔ مقاله به مقصد دیگر منتقل نشوند. خروجی analysis و relation با validator مشترک contract بررسی می‌شود. هر درخواست single-shot است و retry خودکار ندارد؛ اگر timeout رخ دهد، ممکن است provider درخواست را پردازش کرده باشد، بنابراین تکرار خودکار می‌تواند هزینهٔ مضاعف ایجاد کند. خطاها فقط به‌صورت نوع امن گزارش می‌شوند و بدنهٔ پاسخ، prompt، متن مقاله و کلید API در log چاپ نمی‌شوند.
+Adapter از مسیر استاندارد `POST /chat/completions` و خروجی JSON استفاده می‌کند و برای endpointهای سازگار دیگر می‌توان `METAL_AI_AI_BASE_URL` را تغییر داد. آدرس endpoint باید HTTPS باشد. redirectهای خودکار دنبال نمی‌شوند تا `Authorization` و دادهٔ مقاله به مقصد دیگر منتقل نشوند. خروجی analysis و relation با validator مشترک contract بررسی می‌شود. هر درخواست single-shot است و retry خودکار ندارد؛ اگر timeout رخ دهد، ممکن است provider درخواست را پردازش کرده باشد، بنابراین تکرار خودکار می‌تواند هزینهٔ مضاعف ایجاد کند. خطاها فقط به‌صورت نوع امن گزارش می‌شوند و بدنهٔ پاسخ، prompt، متن مقاله و کلید API در log چاپ نمی‌شوند.
 
-**مرز حقوقی و داده:** Provider خارجی فقط پس از تأیید انسانی مقاله و وجود مبنای حقوقی `licensed`، `permission`، `fair_use` یا `public_domain` قابل استفاده است. `excerpt_only` و وضعیت‌های تأییدنشده مسدود می‌مانند. متن مقاله برای تحلیل و عنوان/گزیدهٔ محدود برای کشف رابطه ارسال می‌شود. قبل از فعال‌سازی، سیاست نگهداری داده، محل پردازش، شرایط سرویس و مجوز ارسال محتوای منبع را بررسی کنید.
+**مرز حقوقی و داده:** Provider خارجی فقط پس از تأیید انسانی و وجود مبنای `licensed`، `permission`، `fair_use`، `public_domain` یا گزیدهٔ معتبر `excerpt_only` قابل استفاده است. برای مبنای `excerpt_only` فقط بخش تأییدشده و provenance آن درخواستی است؛ title اصلی و متن خارج از محدوده کنار گذاشته می‌شوند و خروجی مشتق‌شده از نظر طول به همان گزیده محدود است. قبل از فعال‌سازی، سیاست نگهداری داده، محل پردازش، شرایط سرویس و مجوز ارسال محتوای منبع را بررسی کنید.
 
-محدودیت عملیاتی: این Adapter timeout و سقف خروجی token دارد، اما هنوز کنترل نرخ سراسری، سقف هزینهٔ ماهانه/درخواست و retry هوشمند پیاده‌سازی نشده است. برای جلوگیری از هزینهٔ ناخواسته، کلید را با محدودیت مصرف در پنل provider بسازید و batchهای کوچک اجرا کنید. Provider پیش‌فرض همچنان `mock` است و هیچ تماس خارجی بدون تنظیم صریح `METAL_AI_AI_PROVIDER=openai-compatible` انجام نمی‌شود.
+کنترل عملیاتی: پیش از هر درخواست خارجی، رزرو تراکنشی در PostgreSQL سقف نرخ، هم‌زمانی، هزینهٔ batch و هزینهٔ rolling را کنترل می‌کند. حداکثر prompt/completion tokens و قیمت هر یک از پنل provider تنظیم می‌شوند؛ نبود قیمت یا usage موجب fail-closed است. usage واقعی به‌صورت token و هزینهٔ redacted ثبت می‌شود. خطای مبهم، رزرو هزینه را به‌عنوان uncertain نگه می‌دارد تا هزینهٔ نامعلوم دوباره مصرف‌پذیر نشود. همچنان محدودیت hard spend را در خود پنل provider نیز فعال کنید؛ کنترل application جای سقف provider را نمی‌گیرد. Provider پیش‌فرض همچنان `mock` است و هیچ تماس خارجی بدون تنظیم صریح `METAL_AI_AI_PROVIDER=openai-compatible` انجام نمی‌شود.
+
+
+## تکمیل سخت‌سازی تولید
+
+### هویت بازبین با OIDC
+
+در محیط تولید، فرمان review فقط وقتی اجرا می‌شود که متغیر METAL_AI_OIDC_ID_TOKEN حاوی یک ID token کوتاه‌عمر معتبر باشد و تنظیمات METAL_AI_OIDC_ISSUER و METAL_AI_OIDC_AUDIENCE تعریف شده باشند. Verifier فقط RS256 را می‌پذیرد، کلید را از JWKS ارائه‌شده در metadata issuer با HTTPS می‌گیرد و امضا، issuer، audience، azp در حالت چند audience، exp، iat، nbf، subject و نقش را بررسی می‌کند. نقش پیش‌فرض reviewer است و claim آن پیش‌فرض roles؛ این دو با METAL_AI_OIDC_REQUIRED_ROLE و METAL_AI_OIDC_ROLES_CLAIM قابل تنظیم‌اند. Reviewer باید جداگانه توسط اپراتور ثبت و فعال شده باشد. مسیر issuer/subject خام فقط در CLI غیرتولیدی مجاز است و در تولید رد می‌شود.
+
+~~~bash
+# توکن کوتاه‌عمر را از جریان OIDC مورداعتماد بگیرید و فقط در محیط تزریق کنید.
+export METAL_AI_OIDC_ID_TOKEN="$SHORT_LIVED_ID_TOKEN"
+uv run --locked python -m metal_intelligence review \
+  --article-id <uuid> --decision approve --legal-basis excerpt_only
+~~~
+
+Provision بازبین همچنان عملیات اپراتور/مدیر است، نه API عمومی:
+
+~~~bash
+uv run --locked python -m metal_intelligence reviewer-register \
+  --issuer "$METAL_AI_OIDC_ISSUER" --subject "$REVIEWER_SUBJECT" \
+  --display-name "Reviewer"
+~~~
+
+برای ثبت محدودهٔ مجاز دقیق، offsetها از متن استخراج‌شدهٔ ذخیره‌شده و به‌صورت ابتدا-شامل/انتها-غیرشامل هستند:
+
+~~~bash
+uv run --locked python -m metal_intelligence excerpt-approve \
+  --article-id <uuid> --start-offset 120 --end-offset 640
+~~~
+
+### سقف مصرف AI
+
+Provider خارجی نیازمند قیمت ورودی و خروجی به ازای یک میلیون token، سقف input/output token، سقف درخواست در دقیقه، هم‌زمانی، سقف هزینهٔ هر run و سقف rolling است. این مقادیر با prefix METAL_AI_AI_ در .env یا secret/config store قرار می‌گیرند. مقادیر `<current-provider-price>` و بودجه‌ها placeholder هستند و باید پیش از اجرا با قیمت جاری همان مدل/منطقه و سقف‌های واقعی جایگزین شوند؛ بدون قیمت یا با usage ناقص درخواست رد می‌شود. PostgreSQL row lock هماهنگ‌کنندهٔ مشترک بین processهاست؛ ledger فقط شناسهٔ مقاله/run، provider/model، تعداد token، هزینه، وضعیت رزرو و خطای امن را ذخیره می‌کند و هیچ prompt یا متن مقاله‌ای در آن ثبت نمی‌شود.
+
+### عملیات و پاسخ به رخداد
+
+- پردازش خارجی فقط با PostgreSQL فعال می‌شود؛ در SQLite کنترل‌های توزیع‌شده قابل تضمین نیستند و Provider fail-closed می‌شود.
+- پیش از فعال‌سازی، اجرای migration تا revision 20261220_0009 و بررسی وجود جدول‌های ai_provider_controls و ai_usage_events اجباری است.
+- کلید AI و credentialهای OIDC را فقط در secret manager قرار دهید؛ token بازبین کوتاه‌عمر است و نباید در آرگومان command یا log قرار گیرد.
+- در رخداد افشای کلید، ابتدا provider را به mock تغییر دهید یا provider خارجی را از deployment بردارید، سپس کلید را در پنل provider revoke/rotate کنید و دسترسی OIDC بازبین مشکوک را غیرفعال کنید.
+- رویدادهای uncertain در ai_usage_events را پیش از بازگشت به ترافیک بررسی کنید. هزینهٔ رزروشدهٔ آن‌ها عمداً در سقف rolling باقی می‌ماند؛ آن را دستی پاک یا صفر نکنید مگر با تطبیق billing واقعی provider.
+- اگر قیمت مدل تغییر کرد، پردازش خارجی را متوقف کنید، قیمت‌ها و سقف‌ها را اصلاح کنید و فقط پس از بررسی سقف provider دوباره فعال کنید.
+- قبل از اتصال پشت HTTP عمومی، علاوه بر این CLI، باید endpoint احراز هویت‌شده، CSRF/rate controls، مدیریت session و مانیتورینگ عملیاتی در لایهٔ وب طراحی و آزموده شود؛ این مخزن در حال حاضر API عمومی review ندارد.

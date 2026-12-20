@@ -37,6 +37,7 @@ class ArticleContext:
     title: str | None
     text: str
     url: str
+    rights_scope: str = "full_text"
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +47,7 @@ class RelationContext:
     article_id: UUID
     title: str | None
     excerpt: str
+    rights_scope: str = "full_text"
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,11 +59,27 @@ class RelationDecision:
 
 
 @dataclass(frozen=True, slots=True)
+class AiTokenUsage:
+    input_tokens: int
+    output_tokens: int
+
+
+class RelationResults(tuple):
+    """Tuple-compatible relation output carrying the second call's token usage."""
+
+    def __new__(cls, values=(), *, usage: AiTokenUsage | None = None):
+        instance = super().__new__(cls, values)
+        instance.usage = usage
+        return instance
+
+
+@dataclass(frozen=True, slots=True)
 class AiAnalysisResult:
     summary: str | None
     translated_title: str | None
     translated_text: str | None
     extracted_data: dict[str, Any]
+    usage: AiTokenUsage | None = None
 
 
 class AiProvider(Protocol):
@@ -128,6 +146,16 @@ class MockAiProvider:
     def analyze(self, article: ArticleContext) -> AiAnalysisResult:
         keywords = _keywords(article.text)
         source_text = article.text or article.title or "No article text"
+        if article.rights_scope == "excerpt_only":
+            # The offline provider must obey the same rights boundary as a remote provider.
+            return AiAnalysisResult(
+                summary=_clip(source_text, min(len(source_text), _MAX_SUMMARY_LENGTH)),
+                translated_title=None,
+                translated_text=_clip(
+                    source_text, min(len(source_text), _MAX_TRANSLATED_TEXT_LENGTH)
+                ),
+                extracted_data={},
+            )
         return AiAnalysisResult(
             summary=_clip(f"[mock] {source_text}", _MAX_SUMMARY_LENGTH),
             translated_title=_clip(
@@ -162,7 +190,12 @@ class MockAiProvider:
                     target_id=candidate.article_id,
                     relation_type="related",
                     confidence=min(0.9, 0.4 + 0.1 * len(shared)),
-                    reason="mock-shared-keywords",
+                    reason=(
+                        None
+                        if article.rights_scope == "excerpt_only"
+                        or candidate.rights_scope == "excerpt_only"
+                        else "mock-shared-keywords"
+                    ),
                 )
             )
             if len(relations) >= _MAX_RELATION_DECISIONS:
@@ -239,6 +272,8 @@ def validate_relation_decisions(
 
 __all__ = [
     "AiAnalysisResult",
+    "AiTokenUsage",
+    "RelationResults",
     "AiProvider",
     "AiProviderError",
     "ArticleContext",

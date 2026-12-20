@@ -31,7 +31,7 @@ def test_ai_single_article_command_uses_mock_and_prints_only_ids(monkeypatch, ca
     engine = _mock_engine(monkeypatch)
     article_id = uuid4()
 
-    def fake_analyze(factory, actual_id, provider):
+    def fake_analyze(factory, actual_id, provider, *, budget_policy=None, run_id=None):
         assert actual_id == article_id
         assert provider.name == "mock"
         return SimpleNamespace(
@@ -62,7 +62,7 @@ def test_ai_batch_command_reports_failure_count(monkeypatch, capsys):
 
     engine = _mock_engine(monkeypatch)
 
-    def fake_batch(factory, provider, *, limit):
+    def fake_batch(factory, provider, *, limit, budget_policy=None, run_id=None):
         assert limit == 5
         return SimpleNamespace(analyzed=2, failed=1, errors=("RuntimeError",))
 
