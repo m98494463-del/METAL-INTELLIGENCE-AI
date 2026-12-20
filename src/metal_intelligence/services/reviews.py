@@ -152,10 +152,17 @@ def decide_article_review(
     """
     if decision not in {"approved", "rejected"}:
         raise ValueError("decision must be 'approved' or 'rejected'.")
+    if not isinstance(identity, VerifiedReviewerIdentity):
+        raise UnknownReviewerError("A verified reviewer identity object is required.")
     if not identity.issuer.strip() or not identity.subject.strip():
         raise ValueError("reviewer identity requires issuer and subject.")
     if not identity.verified and not allow_operator_identity:
         raise UnknownReviewerError("A cryptographically verified reviewer identity is required.")
+    if not identity.verified and allow_operator_identity:
+        from metal_intelligence.config import get_settings
+
+        if get_settings().environment == "production":
+            raise UnknownReviewerError("Operator-trusted review identities are disabled in production.")
 
     normalized_legal_basis = legal_basis.strip() if legal_basis is not None else None
     if decision == "approved":
