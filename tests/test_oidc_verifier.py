@@ -161,7 +161,9 @@ def test_verified_claims_cannot_be_forged_with_public_dataclass_constructor():
 
 def test_oidc_rejects_duplicate_claim_keys(monkeypatch):
     verifier = _verifier(monkeypatch)
-    first = _b64(b'{"iss":"https://identity.example.test/realms/metals","iss":"https://attacker.example"}')
+    first = _b64(
+        b'{"iss":"https://identity.example.test/realms/metals","iss":"https://attacker.example"}'
+    )
     second = _b64(json.dumps(_claims(), separators=(",", ":")).encode())
     with pytest.raises(OIDCVerificationError, match="DuplicateJSONKey"):
         verifier.verify(f"{first}.{second}.{_b64(b'signature')}")
