@@ -373,10 +373,7 @@ def test_jsonld_graph_article_is_supported_but_webpage_date_is_ignored():
 
 
 def test_malformed_or_oversized_jsonld_does_not_break_extraction():
-    malformed = (
-        b"<script type='application/ld+json'>{not valid json}</script>"
-        b"<p>Article body.</p>"
-    )
+    malformed = b"<script type='application/ld+json'>{not valid json}</script><p>Article body.</p>"
     result = extract_article(malformed)
     assert result.published_at is None
     assert result.text == "Article body."
