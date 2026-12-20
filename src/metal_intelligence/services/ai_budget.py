@@ -196,23 +196,29 @@ def settle_ai_usage(
                 session_factory, reservation=reservation, error_code="invalid_usage"
             )
             raise AiBudgetError("Provider token usage is unavailable or invalid")
-    if (
-        input_tokens > policy.max_input_tokens * reservation.request_count
-        or output_tokens > policy.max_output_tokens * reservation.request_count
-    ):
-        mark_ai_usage_uncertain(
-            session_factory, reservation=reservation, error_code="usage_exceeded_reservation"
-        )
-        raise AiBudgetError("Provider token usage exceeded the reserved bound")
     actual_cost = _cost_microusd(
         input_tokens,
         output_tokens,
         policy.input_price_per_million_usd,
         policy.output_price_per_million_usd,
     )
+    if (
+        input_tokens > policy.max_input_tokens * reservation.request_count
+        or output_tokens > policy.max_output_tokens * reservation.request_count
+    ):
+        mark_ai_usage_uncertain(
+            session_factory,
+            reservation=reservation,
+            error_code="usage_exceeded_reservation",
+            minimum_reserved_cost_microusd=actual_cost,
+        )
+        raise AiBudgetError("Provider token usage exceeded the reserved bound")
     if actual_cost > reservation.reserved_cost_microusd:
         mark_ai_usage_uncertain(
-            session_factory, reservation=reservation, error_code="cost_exceeded_reservation"
+            session_factory,
+            reservation=reservation,
+            error_code="cost_exceeded_reservation",
+            minimum_reserved_cost_microusd=actual_cost,
         )
         raise AiBudgetError("Provider cost exceeded the reserved bound")
     now = datetime.now(UTC)
@@ -240,6 +246,7 @@ def mark_ai_usage_uncertain(
     *,
     reservation: AiUsageReservation,
     error_code: str,
+    minimum_reserved_cost_microusd: int | None = None,
 ) -> None:
     """Release concurrency but retain the full reservation against spend ceilings."""
     logger.error("External AI usage reservation marked uncertain: %s", error_code[:100])
@@ -256,3 +263,7 @@ def mark_ai_usage_uncertain(
                 event.status = "uncertain"
                 event.settled_at = now
                 event.error_code = error_code[:100]
+                if minimum_reserved_cost_microusd is not None:
+                    event.reserved_cost_microusd = max(
+                        event.reserved_cost_microusd, minimum_reserved_cost_microusd
+                    )
