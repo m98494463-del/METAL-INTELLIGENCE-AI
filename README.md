@@ -207,3 +207,31 @@ uv run --locked pytest -q tests/acceptance
 ## آزمون‌ها و CI
 
 آزمون‌ها علاوه بر mockهای DNS و HTTP، از socket واقعی روی loopback برای بررسی پاسخ ناقص، پاسخ تدریجی و TLS handshake معطل‌شده استفاده می‌کنند. CI قالب کد، Migrationهای PostgreSQL، تطابق مدل و Schema، بررسی اتصال و مجموعهٔ تست‌ها را اجرا می‌کند. Job اجباری `test` پس از `acceptance` اجرا می‌شود و در صورت شکست یا لغو پذیرش WordPress/MySQL عمداً fail می‌شود؛ بنابراین با الزام فعلی check با نام `test`، آزمون پذیرش نیز شرط ادغام است. افزونهٔ PHP نیازمند آزمون استقرار روی WordPress آزمایشی است و سبز شدن CI پایتون به‌تنهایی آن را تأیید نمی‌کند.
+
+
+## اتصال به API سازگار با OpenAI
+
+برای فعال‌کردن تحلیل واقعی، متغیرهای زیر را در secret store محیط اجرا تنظیم کنید (کلید را در Git یا فایل نمونه ثبت نکنید):
+
+~~~dotenv
+METAL_AI_AI_PROVIDER=openai-compatible
+METAL_AI_AI_MODEL=gpt-4.1-mini
+METAL_AI_AI_API_KEY=<secret>
+METAL_AI_AI_BASE_URL=https://api.openai.com/v1
+METAL_AI_AI_TIMEOUT_SECONDS=45
+METAL_AI_AI_MAX_OUTPUT_TOKENS=4096
+~~~
+
+سپس فرمان زیر را اجرا کنید:
+
+~~~bash
+uv run --locked python -m metal_intelligence ai-analyze --article-id <uuid>
+# یا برای batch محدود:
+uv run --locked python -m metal_intelligence ai-analyze --limit 10
+~~~
+
+Adapter از مسیر استاندارد `POST /chat/completions` و خروجی JSON استفاده می‌کند و برای endpointهای سازگار دیگر می‌توان `AI_BASE_URL` را تغییر داد. آدرس endpoint باید HTTPS باشد. هر درخواست single-shot است و retry خودکار ندارد؛ اگر timeout رخ دهد، ممکن است provider درخواست را پردازش کرده باشد، بنابراین تکرار خودکار می‌تواند هزینهٔ مضاعف ایجاد کند. خطاها فقط به‌صورت نوع امن گزارش می‌شوند و بدنهٔ پاسخ، prompt، متن مقاله و کلید API در log چاپ نمی‌شوند.
+
+**مرز حقوقی و داده:** Provider خارجی فقط پس از تأیید انسانی مقاله و وجود مبنای حقوقی `licensed`، `permission`، `fair_use` یا `public_domain` قابل استفاده است. `excerpt_only` و وضعیت‌های تأییدنشده مسدود می‌مانند. متن مقاله برای تحلیل و عنوان/گزیدهٔ محدود برای کشف رابطه ارسال می‌شود. قبل از فعال‌سازی، سیاست نگهداری داده، محل پردازش، شرایط سرویس و مجوز ارسال محتوای منبع را بررسی کنید.
+
+محدودیت عملیاتی: این Adapter timeout و سقف خروجی token دارد، اما هنوز کنترل نرخ سراسری، سقف هزینهٔ ماهانه/درخواست و retry هوشمند پیاده‌سازی نشده است. برای جلوگیری از هزینهٔ ناخواسته، کلید را با محدودیت مصرف در پنل provider بسازید و batchهای کوچک اجرا کنید. Provider پیش‌فرض همچنان `mock` است و هیچ تماس خارجی بدون تنظیم صریح `METAL_AI_AI_PROVIDER=openai-compatible` انجام نمی‌شود.
