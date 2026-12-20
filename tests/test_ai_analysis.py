@@ -695,7 +695,7 @@ def test_ai_budget_reservations_enforce_rate_and_concurrency_limits():
             "Copper markets.",
         )
         run_id = uuid4()
-        policy = _budget_policy(max_requests_per_minute=1, max_concurrent_requests=1)
+        policy = _budget_policy(max_requests_per_minute=30, max_concurrent_requests=1)
         first = reserve_ai_usage(
             factory,
             run_id=run_id,
@@ -705,7 +705,7 @@ def test_ai_budget_reservations_enforce_rate_and_concurrency_limits():
             request_count=1,
             policy=policy,
         )
-        with pytest.raises(AiBudgetError, match="rate limit"):
+        with pytest.raises(AiBudgetError, match="concurrency limit"):
             reserve_ai_usage(
                 factory,
                 run_id=run_id,
@@ -750,5 +750,39 @@ def test_ai_budget_fails_closed_when_maximum_reservation_exceeds_run_ceiling():
             )
         with factory() as session:
             assert session.scalars(select(AiUsageEvent)).all() == []
+    finally:
+        engine.dispose()
+
+
+
+def test_ai_budget_reservations_enforce_distributed_requests_per_minute_limit():
+    engine, factory = _factory()
+    try:
+        article = _add_article(
+            factory,
+            "https://news.example/budget-rate",
+            "Budget rate",
+            "Copper markets.",
+        )
+        policy = _budget_policy(max_requests_per_minute=1, max_concurrent_requests=4)
+        reserve_ai_usage(
+            factory,
+            run_id=uuid4(),
+            article_id=article.id,
+            provider="openai-compatible",
+            model="test-model",
+            request_count=1,
+            policy=policy,
+        )
+        with pytest.raises(AiBudgetError, match="rate limit"):
+            reserve_ai_usage(
+                factory,
+                run_id=uuid4(),
+                article_id=article.id,
+                provider="openai-compatible",
+                model="test-model",
+                request_count=1,
+                policy=policy,
+            )
     finally:
         engine.dispose()
