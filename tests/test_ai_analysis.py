@@ -884,3 +884,30 @@ def test_external_relation_candidates_keep_excerpt_rights_and_hide_original_titl
         assert "PRIVATE ORIGINAL CANDIDATE TITLE" not in repr(provider.last_candidates)
     finally:
         engine.dispose()
+
+
+
+def test_external_ai_budget_fails_closed_on_sqlite_by_default():
+    engine, factory = _factory()
+    try:
+        article = _add_article(
+            factory,
+            "https://news.example/sqlite-budget-disabled",
+            "SQLite budget must be disabled",
+            "Copper markets.",
+        )
+        policy = _budget_policy(require_postgresql=True)
+        with pytest.raises(AiBudgetError, match="PostgreSQL is required"):
+            reserve_ai_usage(
+                factory,
+                run_id=uuid4(),
+                article_id=article.id,
+                provider="openai-compatible",
+                model="test-model",
+                request_count=1,
+                policy=policy,
+            )
+        with factory() as session:
+            assert session.scalars(select(AiUsageEvent)).all() == []
+    finally:
+        engine.dispose()
