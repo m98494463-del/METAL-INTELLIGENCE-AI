@@ -32,11 +32,18 @@ from metal_intelligence.models import Article, ArticleAnalysis, ArticleRelation
 _PROMPT_VERSION = "article-analysis-v2"
 _MAX_ARTICLE_ANALYSIS_CHARS = 32_000
 _MAX_CANDIDATES = 15
+_MAX_CANDIDATE_POOL = 100
 _MAX_SOURCE_RELATION_EXCERPT_CHARS = 1_200
 _MAX_CANDIDATE_EXCERPT_CHARS = 500
 _MAX_CANDIDATE_TITLE_CHARS = 300
 _MAX_RELATION_CONTEXT_CHARS = 10_000
 _MAX_BATCH_LIMIT = 1_000
+_EXTERNAL_AI_LEGAL_BASES = {"licensed", "permission", "fair_use", "public_domain"}
+_RELATION_STOPWORDS = {
+    "about", "after", "also", "from", "have", "into", "more", "that", "their",
+    "there", "these", "this", "those", "with", "would", "است", "برای", "شده",
+    "شود", "درباره", "توسط", "این", "آنها", "های", "هایش", "روی", "بین",
+}
 
 
 class AiAnalysisError(RuntimeError):
@@ -58,6 +65,32 @@ def _safe_error_type(value: object, fallback: str = "ProviderError") -> str:
     if isinstance(value, str) and value.isidentifier() and len(value) <= 100:
         return value
     return fallback
+
+
+def _provider_sends_data_externally(provider: AiProvider) -> bool:
+    """Fail closed: only providers explicitly marked local bypass legal review."""
+    value = getattr(provider, "sends_data_externally", True)
+    if not isinstance(value, bool):
+        raise AiAnalysisError("InvalidProviderDataBoundary")
+    return value
+
+
+def _require_external_ai_clearance(article: Article) -> None:
+    """Require human approval and an explicit full-text processing basis."""
+    if article.review_status != "approved":
+        raise AiAnalysisError("ArticleNotApprovedForExternalAI")
+    if article.legal_basis == "excerpt_only":
+        raise AiAnalysisError("ExcerptOnlyBlocksFullTextExternalAI")
+    if article.legal_basis not in _EXTERNAL_AI_LEGAL_BASES:
+        raise AiAnalysisError("ArticleMissingExternalAILegalBasis")
+
+
+def _relation_terms(text: str) -> set[str]:
+    return {
+        term
+        for term in re.findall(r"[\w-]{4,}", text.casefold(), flags=re.UNICODE)
+        if term not in _RELATION_STOPWORDS
+    }
 
 
 def _provider_identity(provider: AiProvider) -> tuple[str, str]:
@@ -119,31 +152,67 @@ def _relation_context(article: Article) -> RelationContext:
     )
 
 
-def _candidate_contexts(session: Session, article: Article) -> list[RelationContext]:
-    """Select a small recent candidate set and send only title plus short excerpts."""
-    rows = session.scalars(
-        select(Article)
+def _candidate_contexts(
+    session: Session,
+    article: Article,
+    *,
+    external_provider: bool,
+) -> list[RelationContext]:
+    """Rank a bounded local pool by keyword overlap; send excerpts for top matches only."""
+    source = _relation_context(article)
+    source_terms = _relation_terms(f"{source.title or ''} {source.excerpt}")
+    if not source_terms:
+        return []
+
+    query = (
+        select(
+            Article.id,
+            Article.title,
+            func.substr(Article.extracted_text, 1, 2_000).label("candidate_text"),
+        )
         .where(Article.id != article.id, Article.status == "extracted")
         .order_by(Article.created_at.desc(), Article.id.desc())
-        .limit(_MAX_CANDIDATES)
-    ).all()
+        .limit(_MAX_CANDIDATE_POOL)
+    )
+    if external_provider:
+        query = query.where(
+            Article.review_status == "approved",
+            Article.legal_basis.in_(_EXTERNAL_AI_LEGAL_BASES),
+        )
 
-    source = _relation_context(article)
+    rows = session.execute(query).all()
+    ranked: list[tuple[int, int, RelationContext]] = []
+    for position, row in enumerate(rows):
+        title = (row.title or "")[:_MAX_CANDIDATE_TITLE_CHARS]
+        excerpt = _excerpt(row.candidate_text, _MAX_CANDIDATE_EXCERPT_CHARS)
+        overlap = len(source_terms.intersection(_relation_terms(f"{title} {excerpt}")))
+        if overlap:
+            ranked.append(
+                (
+                    overlap,
+                    position,
+                    RelationContext(article_id=row.id, title=title, excerpt=excerpt),
+                )
+            )
+
+    # Position is the stable recency tie-breaker; keyword overlap ranks first.
+    ranked.sort(key=lambda item: (-item[0], item[1]))
     remaining = _MAX_RELATION_CONTEXT_CHARS - len(source.title or "") - len(source.excerpt)
     candidates: list[RelationContext] = []
-    for row in rows:
-        title = (row.title or "")[:_MAX_CANDIDATE_TITLE_CHARS]
-        remaining_for_excerpt = remaining - len(title) - 16
+    for _score, _position, candidate in ranked[:_MAX_CANDIDATES]:
+        remaining_for_excerpt = remaining - len(candidate.title or "") - 16
         if remaining_for_excerpt <= 0:
             break
-        excerpt = _excerpt(
-            row.extracted_text,
-            min(_MAX_CANDIDATE_EXCERPT_CHARS, remaining_for_excerpt),
+        excerpt = candidate.excerpt[:remaining_for_excerpt]
+        candidates.append(
+            RelationContext(
+                article_id=candidate.article_id,
+                title=candidate.title,
+                excerpt=excerpt,
+            )
         )
-        candidates.append(RelationContext(article_id=row.id, title=title, excerpt=excerpt))
-        remaining -= len(title) + len(excerpt) + 16
+        remaining -= len(candidate.title or "") + len(excerpt) + 16
     return candidates
-
 
 def _owned_relation_count(session: Session, article_id: UUID) -> int:
     return (
@@ -197,10 +266,15 @@ def analyze_article(
         article = session.get(Article, article_id)
         if article is None or article.status != "extracted":
             raise AiAnalysisError("ArticleNotReady")
+        external_provider = _provider_sends_data_externally(provider)
+        if external_provider:
+            _require_external_ai_clearance(article)
         input_hash = _input_hash(article, provider)
         context = _analysis_context(article)
         relation_context = _relation_context(article)
-        candidates = _candidate_contexts(session, article)
+        candidates = _candidate_contexts(
+            session, article, external_provider=external_provider
+        )
         existing = session.get(ArticleAnalysis, article_id)
         if (
             existing is not None
@@ -328,6 +402,11 @@ def analyze_articles(
                 .where(Article.status == "extracted")
                 .order_by(Article.created_at, Article.id)
             )
+            if _provider_sends_data_externally(provider):
+                query = query.where(
+                    Article.review_status == "approved",
+                    Article.legal_basis.in_(_EXTERNAL_AI_LEGAL_BASES),
+                )
             article_ids: list[UUID] = []
             for article, analysis in session.execute(query).yield_per(100):
                 expected_hash = _input_hash(article, provider)
