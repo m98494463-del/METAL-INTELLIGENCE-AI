@@ -42,10 +42,19 @@ class ArticleAlreadyReviewedError(ReviewError):
 
 @dataclass(frozen=True)
 class VerifiedReviewerIdentity:
-    """claims هویت که باید فقط از توکن اعتبارسنجی‌شده ساخته شوند."""
+    """هویت بازبین؛ حالت verified فقط از claims خروجی OIDC ساخته می‌شود."""
 
     issuer: str
     subject: str
+    verified: bool = False
+
+    @classmethod
+    def from_verified_claims(cls, claims) -> "VerifiedReviewerIdentity":
+        from metal_intelligence.security.oidc import VerifiedOIDCClaims
+
+        if not isinstance(claims, VerifiedOIDCClaims):
+            raise ValueError("reviewer identity must come from verified OIDC claims")
+        return cls(issuer=claims.issuer, subject=claims.subject, verified=True)
 
 
 @dataclass(frozen=True)
@@ -114,6 +123,7 @@ def decide_article_review(
     decision: ReviewDecision,
     note: str | None = None,
     legal_basis: str | None = None,
+    allow_operator_identity: bool = False,
 ) -> ReviewResult:
     """تصمیم نهایی بازبین را ثبت و رویداد ممیزی متناظر را ایجاد می‌کند.
 
@@ -125,7 +135,9 @@ def decide_article_review(
     if decision not in {"approved", "rejected"}:
         raise ValueError("decision must be 'approved' or 'rejected'.")
     if not identity.issuer.strip() or not identity.subject.strip():
-        raise ValueError("verified reviewer identity requires issuer and subject.")
+        raise ValueError("reviewer identity requires issuer and subject.")
+    if not identity.verified and not allow_operator_identity:
+        raise UnknownReviewerError("A cryptographically verified reviewer identity is required.")
 
     normalized_legal_basis = legal_basis.strip() if legal_basis is not None else None
     if decision == "approved":
