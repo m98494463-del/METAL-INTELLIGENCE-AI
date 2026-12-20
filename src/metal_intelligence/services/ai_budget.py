@@ -192,7 +192,9 @@ def reserve_ai_usage(
                 logger.warning(
                     "External AI per-run spend has reached at least 80 percent of its ceiling"
                 )
-            if (rolling_spend + reserved_cost) * 100 >= _microusd(policy.rolling_spend_limit_usd) * 80:
+            if (rolling_spend + reserved_cost) * 100 >= _microusd(
+                policy.rolling_spend_limit_usd
+            ) * 80:
                 logger.warning(
                     "External AI rolling spend has reached at least 80 percent of its ceiling"
                 )
