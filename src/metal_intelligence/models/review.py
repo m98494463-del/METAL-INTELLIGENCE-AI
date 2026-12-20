@@ -70,7 +70,6 @@ class ArticleReviewEvent(Base):
     )
 
 
-
 class ArticleExcerptApprovalEvent(Base):
     """Immutable audit record for each reviewer-approved excerpt version."""
 
