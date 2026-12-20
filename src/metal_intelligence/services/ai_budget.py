@@ -33,8 +33,11 @@ class AiBudgetPolicy:
     input_price_per_million_usd: float
     output_price_per_million_usd: float
     lease_seconds: int
+    require_postgresql: bool = True
 
     def __post_init__(self) -> None:
+        if not isinstance(self.require_postgresql, bool):
+            raise ValueError("require_postgresql must be a boolean")
         positive = (
             self.max_input_tokens,
             self.max_output_tokens,
@@ -109,6 +112,8 @@ def reserve_ai_usage(
     rolling_cutoff = now - timedelta(days=policy.rolling_window_days)
     minute_cutoff = now - timedelta(seconds=60)
     with session_factory() as session:
+        if policy.require_postgresql and session.get_bind().dialect.name != "postgresql":
+            raise AiBudgetError("PostgreSQL is required for distributed AI budget controls")
         with session.begin():
             control = session.scalar(
                 select(AiProviderControl)
@@ -249,6 +254,8 @@ def settle_ai_usage(
         raise AiBudgetError("Provider cost exceeded the reserved bound")
     now = datetime.now(UTC)
     with session_factory() as session:
+        if policy.require_postgresql and session.get_bind().dialect.name != "postgresql":
+            raise AiBudgetError("PostgreSQL is required for distributed AI budget controls")
         with session.begin():
             session.scalar(
                 select(AiProviderControl)
