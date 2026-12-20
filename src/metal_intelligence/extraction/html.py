@@ -192,9 +192,7 @@ class _ArticleHTMLParser(HTMLParser):
             if state.jsonld_script_active:
                 if not state.jsonld_script_overflow:
                     raw_json = "".join(state.jsonld_script_parts)
-                    state.jsonld_published_candidates.extend(
-                        _jsonld_published_values(raw_json)
-                    )
+                    state.jsonld_published_candidates.extend(_jsonld_published_values(raw_json))
                 state.jsonld_script_active = False
                 state.jsonld_script_parts.clear()
             if state.skip_depth:
@@ -350,9 +348,7 @@ def _jsonld_published_values(raw_json: str) -> list[str]:
         raw_type = value.get("@type")
         type_values = raw_type if isinstance(raw_type, list) else [raw_type]
         normalized_types = {
-            item.rsplit("/", 1)[-1].lower()
-            for item in type_values
-            if isinstance(item, str)
+            item.rsplit("/", 1)[-1].lower() for item in type_values if isinstance(item, str)
         }
         # اگر نوع صریحاً غیرمقاله‌ای است، تاریخ آن را به مقاله نسبت نده.
         article_like = not normalized_types or bool(normalized_types & article_types)
