@@ -456,13 +456,13 @@ def test_ai_migration_is_single_child_of_queue_revision():
     assert revision.down_revision == "20261220_0007"
 
 
-def _approve_article(factory, article_id, legal_basis):
+def _approve_article(factory, article_id, legal_basis, subject=None):
     from datetime import UTC, datetime
 
     with factory() as session:
         reviewer = Reviewer(
             identity_provider="https://identity.example.test",
-            subject=f"reviewer-{uuid4()}",
+            subject=subject or f"reviewer-{uuid4()}",
             display_name="External AI reviewer",
         )
         session.add(reviewer)
@@ -595,7 +595,7 @@ def test_excerpt_only_external_ai_receives_only_reviewed_range_and_publishes_no_
             "PRIVATE ORIGINAL TITLE",
             original,
         )
-        _approve_article(factory, article.id, "excerpt_only")
+        _approve_article(factory, article.id, "excerpt_only", subject="reviewer-excerpt")
         start = original.index("APPROVED_EXCERPT_START")
         end = original.index("PRIVATE_TAIL_NOT_APPROVED")
         excerpt = original[start:end].strip()
