@@ -49,7 +49,7 @@ def create_article(session_factory, review_status="approved", legal_basis=None):
     with session_factory() as session:
         source = Source(name="Mining News", url="https://example.com/feed")
         reviewer = Reviewer(
-            identity_provider="https://identity.example.test",
+            identity_provider="https://identity.example.test/realms/metals",
             subject="reviewer-1",
             display_name="Reviewer",
         )
