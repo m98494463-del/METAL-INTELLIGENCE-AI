@@ -1,4 +1,5 @@
 """Test helper that obtains claims through the same OIDC verifier used at runtime."""
+
 from __future__ import annotations
 
 import base64
@@ -17,14 +18,16 @@ def verified_reviewer_identity(monkeypatch, *, subject: str, audience: str):
         if url.endswith("/.well-known/openid-configuration"):
             return {"issuer": issuer, "jwks_uri": "https://identity.example.test/jwks"}
         return {
-            "keys": [{
-                "kty": "RSA",
-                "kid": "test-key",
-                "use": "sig",
-                "alg": "RS256",
-                "n": base64.urlsafe_b64encode(b"n" * 256).decode().rstrip("="),
-                "e": base64.urlsafe_b64encode(b"\\x01\\x00\\x01").decode().rstrip("="),
-            }]
+            "keys": [
+                {
+                    "kty": "RSA",
+                    "kid": "test-key",
+                    "use": "sig",
+                    "alg": "RS256",
+                    "n": base64.urlsafe_b64encode(b"n" * 256).decode().rstrip("="),
+                    "e": base64.urlsafe_b64encode(b"\\x01\\x00\\x01").decode().rstrip("="),
+                }
+            ]
         }
 
     monkeypatch.setattr(oidc, "_fetch_json", fake_fetch)
@@ -42,9 +45,11 @@ def verified_reviewer_identity(monkeypatch, *, subject: str, audience: str):
     }
 
     def enc(value):
-        return base64.urlsafe_b64encode(
-            json.dumps(value, separators=(",", ":")).encode()
-        ).decode().rstrip("=")
+        return (
+            base64.urlsafe_b64encode(json.dumps(value, separators=(",", ":")).encode())
+            .decode()
+            .rstrip("=")
+        )
 
     token = f"{enc(header)}.{enc(claims)}.{enc('signature')}"
     verifier = OIDCVerifier(issuer=issuer, audience=audience)
