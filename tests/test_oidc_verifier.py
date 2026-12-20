@@ -243,8 +243,12 @@ def test_oidc_verifies_real_rs256_signature_and_rejects_tampering(monkeypatch):
     assert verified.is_verified is True
     assert verified.subject == "reviewer-123"
 
-    tampered = dict(claims, sub="attacker")
+    original_header, _payload, original_signature = _signed_test_token(claims).split(".")
+    tampered_payload = _b64(
+        json.dumps(dict(claims, sub="attacker"), separators=(",", ":")).encode()
+    )
+    tampered_token = f"{original_header}.{tampered_payload}.{original_signature}"
     with pytest.raises(OIDCVerificationError, match="InvalidTokenSignature"):
-        verifier.verify(_signed_test_token(claims)[:-10] + _b64(b"tampered"))
+        verifier.verify(tampered_token)
 
 
