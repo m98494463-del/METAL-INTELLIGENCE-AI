@@ -16,7 +16,13 @@ from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from metal_intelligence.models import LEGAL_BASES, Article, ArticleReviewEvent, Reviewer
+from metal_intelligence.models import (
+    LEGAL_BASES,
+    Article,
+    ArticleExcerptApprovalEvent,
+    ArticleReviewEvent,
+    Reviewer,
+)
 
 ReviewDecision = Literal["approved", "rejected"]
 
@@ -293,6 +299,17 @@ def approve_article_excerpt(
             article.excerpt_reviewed_by = reviewer.id
             article.excerpt_reviewed_at = approved_at
             article.excerpt_source_hash = hashlib.sha256(source_text.encode("utf-8")).hexdigest()
+            session.add(
+                ArticleExcerptApprovalEvent(
+                    article_id=article.id,
+                    reviewer_id=reviewer.id,
+                    approved_excerpt=excerpt,
+                    excerpt_source_url=article.url,
+                    excerpt_start_offset=source_start,
+                    excerpt_end_offset=source_end,
+                    excerpt_source_hash=article.excerpt_source_hash,
+                )
+            )
             session.flush()
             return ExcerptApprovalResult(
                 article_id=article.id,
