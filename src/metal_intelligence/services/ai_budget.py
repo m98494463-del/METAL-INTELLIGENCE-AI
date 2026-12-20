@@ -94,7 +94,11 @@ def reserve_ai_usage(
     policy: AiBudgetPolicy,
 ) -> AiUsageReservation:
     """Atomically reserve worst-case spend and distributed request slots."""
-    if isinstance(request_count, bool) or not isinstance(request_count, int) or request_count not in (1, 2):
+    if (
+        isinstance(request_count, bool)
+        or not isinstance(request_count, int)
+        or request_count not in (1, 2)
+    ):
         raise ValueError("request_count must be one or two")
     now = datetime.now(UTC)
     reserved_cost = _cost_microusd(
