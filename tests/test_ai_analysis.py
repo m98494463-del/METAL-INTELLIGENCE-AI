@@ -221,7 +221,11 @@ def test_relation_candidates_are_bounded_and_never_include_full_text():
         assert len(provider.last_relation_article.excerpt) <= 1_200
         assert len(provider.last_candidates) <= 15
         assert all(len(candidate.excerpt) <= 500 for candidate in provider.last_candidates)
-        assert all(len(candidate.excerpt) < len("candidate opening sentence. " + ("FULL_BODY_SENTINEL " * 200)) for candidate in provider.last_candidates)
+        long_candidate_body = "candidate opening sentence. " + ("FULL_BODY_SENTINEL " * 200)
+        assert all(
+            len(candidate.excerpt) < len(long_candidate_body)
+            for candidate in provider.last_candidates
+        )
         assert sum(
             len(candidate.title or "") + len(candidate.excerpt)
             for candidate in provider.last_candidates
