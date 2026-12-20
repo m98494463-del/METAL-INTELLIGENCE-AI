@@ -54,6 +54,7 @@ class AiBudgetPolicy:
 @dataclass(frozen=True, slots=True)
 class AiUsageReservation:
     event_id: uuid.UUID
+    provider: str
     request_count: int
     reserved_cost_microusd: int
 
@@ -126,7 +127,6 @@ def reserve_ai_usage(
             run_spend = session.scalar(
                 select(func.coalesce(func.sum(cost_expr), 0)).where(
                     AiUsageEvent.run_id == run_id,
-                    AiUsageEvent.created_at >= rolling_cutoff,
                 )
             ) or 0
             rolling_spend = session.scalar(
@@ -167,7 +167,7 @@ def reserve_ai_usage(
             )
             session.add(event)
             session.flush()
-            return AiUsageReservation(event.id, request_count, reserved_cost)
+            return AiUsageReservation(event.id, provider, request_count, reserved_cost)
 
 
 def settle_ai_usage(
@@ -209,7 +209,7 @@ def settle_ai_usage(
         with session.begin():
             session.scalar(
                 select(AiProviderControl)
-                .where(AiProviderControl.provider_name == "openai-compatible")
+                .where(AiProviderControl.provider_name == reservation.provider)
                 .with_for_update()
             )
             event = session.get(AiUsageEvent, reservation.event_id)
@@ -236,7 +236,7 @@ def mark_ai_usage_uncertain(
         with session.begin():
             session.scalar(
                 select(AiProviderControl)
-                .where(AiProviderControl.provider_name == "openai-compatible")
+                .where(AiProviderControl.provider_name == reservation.provider)
                 .with_for_update()
             )
             event = session.get(AiUsageEvent, reservation.event_id)
