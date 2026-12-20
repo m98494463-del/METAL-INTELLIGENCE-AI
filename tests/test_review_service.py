@@ -363,3 +363,13 @@ def test_unverified_identity_is_rejected_without_explicit_operator_mode(session_
             decision="approved",
             legal_basis="licensed",
         )
+
+
+
+def test_verified_identity_cannot_be_asserted_by_raw_boolean():
+    with pytest.raises(TypeError):
+        VerifiedReviewerIdentity(
+            issuer="https://identity.example.test",
+            subject="attacker",
+            verified=True,
+        )
