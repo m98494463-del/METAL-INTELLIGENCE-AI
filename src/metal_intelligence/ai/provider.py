@@ -57,11 +57,27 @@ class RelationDecision:
 
 
 @dataclass(frozen=True, slots=True)
+class AiTokenUsage:
+    input_tokens: int
+    output_tokens: int
+
+
+class RelationResults(tuple):
+    """Tuple-compatible relation output carrying the second call's token usage."""
+
+    def __new__(cls, values=(), *, usage: AiTokenUsage | None = None):
+        instance = super().__new__(cls, values)
+        instance.usage = usage
+        return instance
+
+
+@dataclass(frozen=True, slots=True)
 class AiAnalysisResult:
     summary: str | None
     translated_title: str | None
     translated_text: str | None
     extracted_data: dict[str, Any]
+    usage: AiTokenUsage | None = None
 
 
 class AiProvider(Protocol):
@@ -239,6 +255,8 @@ def validate_relation_decisions(
 
 __all__ = [
     "AiAnalysisResult",
+    "AiTokenUsage",
+    "RelationResults",
     "AiProvider",
     "AiProviderError",
     "ArticleContext",
