@@ -61,11 +61,11 @@ def upgrade() -> None:
     op.execute(
         """
         CREATE FUNCTION reject_excerpt_approval_event_mutation()
-        RETURNS trigger LANGUAGE plpgsql AS $
+        RETURNS trigger LANGUAGE plpgsql AS $fn$
         BEGIN
             RAISE EXCEPTION 'article excerpt approval events are append-only';
         END;
-        $
+        $fn$
         """
     )
     op.execute(
