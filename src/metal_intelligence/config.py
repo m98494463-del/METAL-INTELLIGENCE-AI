@@ -112,15 +112,18 @@ class Settings(BaseSettings):
             raise ValueError("ai_rolling_window_days must be between 1 and 365")
         if self.ai_provider == "openai-compatible":
             prices = (self.ai_input_price_per_million_usd, self.ai_output_price_per_million_usd)
-            if any(price is None or not math.isfinite(price) or price <= 0 for price in prices):
-                raise ValueError("AI token pricing is required for external provider")
+            if any(
+                price is None or not math.isfinite(price) or not 0 < price <= 1_000_000
+                for price in prices
+            ):
+                raise ValueError("AI token pricing must be finite and at most 1000000 USD per million")
             if (
                 self.ai_per_run_spend_limit_usd is None
                 or not math.isfinite(self.ai_per_run_spend_limit_usd)
-                or self.ai_per_run_spend_limit_usd <= 0
+                or not 0 < self.ai_per_run_spend_limit_usd <= 1_000_000
                 or self.ai_rolling_spend_limit_usd is None
                 or not math.isfinite(self.ai_rolling_spend_limit_usd)
-                or self.ai_rolling_spend_limit_usd <= 0
+                or not 0 < self.ai_rolling_spend_limit_usd <= 1_000_000
             ):
                 raise ValueError("AI per-run and rolling spend ceilings are required")
         if (self.oidc_issuer is None) != (self.oidc_audience is None):
