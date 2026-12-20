@@ -72,6 +72,10 @@ class UnsupportedContentEncodingError(FetchError):
     """سرور برخلاف درخواست، محتوای فشرده ارسال کرده است."""
 
 
+class UnsupportedResponseMediaTypeError(FetchError):
+    """نوع رسانهٔ پاسخ با نوع مورد انتظار مصرف‌کننده سازگار نیست."""
+
+
 class HTTPStatusError(FetchError):
     """سرور پاسخ HTTP غیرموفق داده است."""
 
@@ -118,6 +122,24 @@ class FetchResponse:
     status_code: int
     headers: Mapping[str, str]
     body: bytes
+
+
+def require_response_media_type(
+    headers: Mapping[str, str] | None,
+    allowed_media_types: set[str] | frozenset[str],
+) -> str:
+    """وجود Content-Type و عضویت آن در allow-list مصرف‌کننده را الزامی می‌کند."""
+    values = [
+        value
+        for name, value in (headers or {}).items()
+        if isinstance(name, str) and name.lower() == "content-type"
+    ]
+    if len(values) != 1 or not isinstance(values[0], str):
+        raise UnsupportedResponseMediaTypeError("Response Content-Type is missing or ambiguous.")
+    media_type = values[0].split(";", 1)[0].strip().lower()
+    if not media_type or media_type not in allowed_media_types:
+        raise UnsupportedResponseMediaTypeError("Response media type is not supported.")
+    return media_type
 
 
 def _getresponse_preserving_socket(connection):
