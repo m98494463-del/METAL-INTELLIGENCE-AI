@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -80,8 +81,20 @@ class _ParserState:
     # متادیتای صریح انتشار و عنصرهای <time> جدا جمع می‌شوند؛
     # اولویت با متادیتای صریح است (بخش اولویت در extract_article).
     meta_published_candidates: list[str] = field(default_factory=list)
+    jsonld_published_candidates: list[str] = field(default_factory=list)
+    jsonld_script_parts: list[str] = field(default_factory=list)
+    jsonld_script_active: bool = False
+    jsonld_script_overflow: bool = False
+    jsonld_script_chars: int = 0
+    jsonld_script_count: int = 0
     time_candidates: list[str] = field(default_factory=list)
 
+
+# سقف metadata ساخت‌یافته از سند شخص ثالث؛ JSON-LD فقط به‌عنوان داده parse می‌شود.
+_MAX_JSONLD_SCRIPT_CHARS = 65_536
+_MAX_JSONLD_SCRIPTS = 8
+_MAX_JSONLD_NODES = 5_000
+_MAX_JSONLD_DEPTH = 16
 
 # عناصری که متن آن‌ها هرگز وارد خروجی نمی‌شود.
 # head جداگانه رد نمی‌شود چون title و meta در آن قرار دارند.
@@ -118,6 +131,20 @@ class _ArticleHTMLParser(HTMLParser):
         normalized_tag = tag.lower()
         attribute_map = {name.lower(): (value or "") for name, value in attrs}
 
+        if normalized_tag == "script":
+            if (
+                not state.skip_depth
+                and attribute_map.get("type", "").split(";", 1)[0].strip().lower()
+                == "application/ld+json"
+                and state.jsonld_script_count < _MAX_JSONLD_SCRIPTS
+            ):
+                state.jsonld_script_active = True
+                state.jsonld_script_overflow = False
+                state.jsonld_script_chars = 0
+                state.jsonld_script_parts = []
+                state.jsonld_script_count += 1
+            state.skip_depth += 1
+            return
         if normalized_tag in _SKIP_TAGS:
             state.skip_depth += 1
             return
@@ -154,6 +181,18 @@ class _ArticleHTMLParser(HTMLParser):
         state = self.state
         normalized_tag = tag.lower()
 
+        if normalized_tag == "script":
+            if state.jsonld_script_active:
+                if not state.jsonld_script_overflow:
+                    raw_json = "".join(state.jsonld_script_parts)
+                    state.jsonld_published_candidates.extend(
+                        _jsonld_published_values(raw_json)
+                    )
+                state.jsonld_script_active = False
+                state.jsonld_script_parts.clear()
+            if state.skip_depth:
+                state.skip_depth -= 1
+            return
         if normalized_tag in _SKIP_TAGS:
             if state.skip_depth:
                 state.skip_depth -= 1
@@ -175,6 +214,14 @@ class _ArticleHTMLParser(HTMLParser):
     def handle_data(self, data: str) -> None:
         state = self.state
         if state.skip_depth:
+            if state.jsonld_script_active and not state.jsonld_script_overflow:
+                remaining = _MAX_JSONLD_SCRIPT_CHARS - state.jsonld_script_chars
+                if len(data) > remaining:
+                    state.jsonld_script_overflow = True
+                    state.jsonld_script_parts.clear()
+                else:
+                    state.jsonld_script_parts.append(data)
+                    state.jsonld_script_chars += len(data)
             return
         if state.in_title:
             state.title_parts.append(data)
@@ -206,7 +253,7 @@ class _ArticleHTMLParser(HTMLParser):
 
     def result(
         self,
-    ) -> tuple[str | None, tuple[str, ...], list[str], list[str]]:
+    ) -> tuple[str | None, tuple[str, ...], list[str], list[str], list[str]]:
         state = self.state
         if state.paragraph_depth:
             self._flush_paragraph()
@@ -219,6 +266,7 @@ class _ArticleHTMLParser(HTMLParser):
             title,
             tuple(state.paragraphs),
             state.meta_published_candidates,
+            state.jsonld_published_candidates,
             state.time_candidates,
         )
 
@@ -252,6 +300,62 @@ def _decode_body(body: bytes, headers: Mapping[str, str] | None) -> str:
         except (LookupError, UnicodeDecodeError):
             continue
     return body.decode("utf-8", errors="replace")
+
+
+def _jsonld_published_values(raw_json: str) -> list[str]:
+    """استخراج محدود و فقط‌خواندنی datePublished از JSON-LD، بدون اجرای کد."""
+    try:
+        document = json.loads(raw_json)
+    except (TypeError, ValueError, RecursionError):
+        return []
+
+    values: list[str] = []
+    visited = 0
+    article_types = {
+        "article",
+        "newsarticle",
+        "blogposting",
+        "report",
+        "reportagenewsarticle",
+    }
+
+    def visit(value: object, depth: int) -> None:
+        nonlocal visited
+        if depth > _MAX_JSONLD_DEPTH or visited >= _MAX_JSONLD_NODES:
+            return
+        visited += 1
+
+        if isinstance(value, list):
+            for item in value:
+                visit(item, depth + 1)
+            return
+        if not isinstance(value, dict):
+            return
+
+        raw_type = value.get("@type")
+        type_values = raw_type if isinstance(raw_type, list) else [raw_type]
+        normalized_types = {
+            item.rsplit("/", 1)[-1].lower()
+            for item in type_values
+            if isinstance(item, str)
+        }
+        # اگر نوع صریحاً غیرمقاله‌ای است، تاریخ آن را به مقاله نسبت نده.
+        article_like = not normalized_types or bool(normalized_types & article_types)
+        published = value.get("datePublished")
+        if article_like:
+            if isinstance(published, str):
+                values.append(published)
+            elif isinstance(published, list):
+                values.extend(item for item in published if isinstance(item, str))
+
+        for key, child in value.items():
+            if key in {"datePublished", "dateModified"}:
+                continue
+            if isinstance(child, (dict, list)):
+                visit(child, depth + 1)
+
+    visit(document, 0)
+    return values
 
 
 def _parse_published_at(candidates: list[str]) -> datetime | None:
@@ -335,15 +439,17 @@ def extract_article(
     except Exception as exc:  # html.parser در برابر ورودی خراب مقاوم است اما برای اطمینان
         raise ExtractionError("Malformed HTML could not be parsed.") from exc
 
-    title, paragraphs, meta_candidates, time_candidates = parser.result()
+    title, paragraphs, meta_candidates, jsonld_candidates, time_candidates = parser.result()
 
     if len(paragraphs) > max_paragraphs:
         paragraphs = paragraphs[:max_paragraphs]
 
-    # اولویت تاریخ انتشار: ابتدا متادیتای صریح سند، سپس عنصر <time>.
-    # مقاله‌های مرتبط یا قدیمی ممکن است <time> زودتری در سند داشته باشند؛
-    # ترتیب سند نباید بر اعلام صریح منبع غلبه کند.
+    # اولویت تاریخ انتشار: متادیتای صریح، JSON-LD و سپس <time> داخل
+    # محتوای اصلی. تاریخ‌های موجود در JSON-LD فقط خوانده می‌شوند و هیچ
+    # اسکریپتی اجرا نمی‌شود.
     published_at = _parse_published_at(meta_candidates)
+    if published_at is None:
+        published_at = _parse_published_at(jsonld_candidates)
     if published_at is None:
         published_at = _parse_published_at(time_candidates)
 
