@@ -86,9 +86,16 @@ def upgrade() -> None:
         ["status", "lease_expires_at"],
         unique=False,
     )
+    op.create_index(
+        "ix_ai_usage_events_created",
+        "ai_usage_events",
+        ["created_at"],
+        unique=False,
+    )
 
 
 def downgrade() -> None:
+    op.drop_index("ix_ai_usage_events_created", table_name="ai_usage_events")
     op.drop_index("ix_ai_usage_events_status_lease", table_name="ai_usage_events")
     op.drop_index("ix_ai_usage_events_run_created", table_name="ai_usage_events")
     op.drop_table("ai_usage_events")
