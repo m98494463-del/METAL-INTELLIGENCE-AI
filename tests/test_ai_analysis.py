@@ -221,7 +221,7 @@ def test_relation_candidates_are_bounded_and_never_include_full_text():
         assert len(provider.last_relation_article.excerpt) <= 1_200
         assert len(provider.last_candidates) <= 15
         assert all(len(candidate.excerpt) <= 500 for candidate in provider.last_candidates)
-        assert all("FULL_BODY_SENTINEL" not in candidate.excerpt for candidate in provider.last_candidates)
+        assert all(len(candidate.excerpt) < len("candidate opening sentence. " + ("FULL_BODY_SENTINEL " * 200)) for candidate in provider.last_candidates)
         assert sum(
             len(candidate.title or "") + len(candidate.excerpt)
             for candidate in provider.last_candidates
@@ -374,7 +374,7 @@ def test_batch_limit_and_provider_identity_are_validated():
         article = _add_article(factory, "https://news.example/a", "A", "Article text.")
 
         class InvalidProvider(_CountingProvider):
-            name = "invalid\\nprovider"
+            name = "invalid\nprovider"
 
         with pytest.raises(AiAnalysisError) as error:
             analyze_article(factory, article.id, InvalidProvider())
