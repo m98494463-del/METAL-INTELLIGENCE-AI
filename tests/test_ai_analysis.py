@@ -788,7 +788,6 @@ def test_ai_budget_reservations_enforce_distributed_requests_per_minute_limit():
         engine.dispose()
 
 
-
 def test_mock_provider_obeys_excerpt_only_scope(monkeypatch):
     engine, factory = _factory()
     try:
