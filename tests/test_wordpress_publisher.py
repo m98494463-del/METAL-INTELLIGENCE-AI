@@ -8,9 +8,8 @@ from sqlalchemy.orm import sessionmaker
 
 from metal_intelligence.db.base import Base
 from metal_intelligence.models import Article, Reviewer, Source, WordPressPublication
-from metal_intelligence.security.oidc import VerifiedOIDCClaims
+from oidc_test_helpers import verified_reviewer_identity
 from metal_intelligence.services.reviews import (
-    VerifiedReviewerIdentity,
     approve_article_excerpt,
 )
 from metal_intelligence.wordpress.client import (
@@ -252,16 +251,13 @@ def test_conflict_409_is_terminal_conflict_not_uncertain(session_factory):
 
 
 
-def test_excerpt_only_publication_sends_only_current_approved_source_range(session_factory):
+def test_excerpt_only_publication_sends_only_current_approved_source_range(
+    session_factory, monkeypatch
+):
     article_id = create_article(session_factory, legal_basis="excerpt_only")
     source_excerpt = "Paragraph <script>alert(1)</script>."
-    identity = VerifiedReviewerIdentity.from_verified_claims(
-        VerifiedOIDCClaims(
-            issuer="https://identity.example.test",
-            subject="reviewer-1",
-            audience="wordpress-tests",
-            roles=("reviewer",),
-        )
+    identity = verified_reviewer_identity(
+        monkeypatch, subject="reviewer-1", audience="wordpress-tests"
     )
     approve_article_excerpt(
         session_factory,
