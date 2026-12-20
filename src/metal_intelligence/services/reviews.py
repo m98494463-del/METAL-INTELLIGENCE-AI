@@ -162,7 +162,9 @@ def decide_article_review(
         from metal_intelligence.config import get_settings
 
         if get_settings().environment == "production":
-            raise UnknownReviewerError("Operator-trusted review identities are disabled in production.")
+            raise UnknownReviewerError(
+                "Operator-trusted review identities are disabled in production."
+            )
 
     normalized_legal_basis = legal_basis.strip() if legal_basis is not None else None
     if decision == "approved":
