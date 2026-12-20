@@ -140,9 +140,7 @@ def _candidate_contexts(session: Session, article: Article) -> list[RelationCont
             row.extracted_text,
             min(_MAX_CANDIDATE_EXCERPT_CHARS, remaining_for_excerpt),
         )
-        candidates.append(
-            RelationContext(article_id=row.id, title=title, excerpt=excerpt)
-        )
+        candidates.append(RelationContext(article_id=row.id, title=title, excerpt=excerpt))
         remaining -= len(title) + len(excerpt) + 16
     return candidates
 
@@ -239,15 +237,13 @@ def analyze_article(
                 raise AiAnalysisError("ArticleChangedDuringAnalysis")
 
             candidate_ids = {candidate.article_id for candidate in candidates}
-            existing_candidate_ids = set(
-                session.scalars(
-                    select(Article.id).where(Article.id.in_(candidate_ids))
-                ).all()
-            ) if candidate_ids else set()
+            existing_candidate_ids = (
+                set(session.scalars(select(Article.id).where(Article.id.in_(candidate_ids))).all())
+                if candidate_ids
+                else set()
+            )
             persisted_relations = tuple(
-                decision
-                for decision in relations
-                if decision.target_id in existing_candidate_ids
+                decision for decision in relations if decision.target_id in existing_candidate_ids
             )
 
             existing = session.get(ArticleAnalysis, article_id)
