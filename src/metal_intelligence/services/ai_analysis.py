@@ -40,9 +40,33 @@ _MAX_RELATION_CONTEXT_CHARS = 10_000
 _MAX_BATCH_LIMIT = 1_000
 _EXTERNAL_AI_LEGAL_BASES = {"licensed", "permission", "fair_use", "public_domain"}
 _RELATION_STOPWORDS = {
-    "about", "after", "also", "from", "have", "into", "more", "that", "their",
-    "there", "these", "this", "those", "with", "would", "است", "برای", "شده",
-    "شود", "درباره", "توسط", "این", "آنها", "های", "هایش", "روی", "بین",
+    "about",
+    "after",
+    "also",
+    "from",
+    "have",
+    "into",
+    "more",
+    "that",
+    "their",
+    "there",
+    "these",
+    "this",
+    "those",
+    "with",
+    "would",
+    "است",
+    "برای",
+    "شده",
+    "شود",
+    "درباره",
+    "توسط",
+    "این",
+    "آنها",
+    "های",
+    "هایش",
+    "روی",
+    "بین",
 }
 
 
