@@ -65,6 +65,7 @@ def _budget_policy(**overrides):
         "input_price_per_million_usd": 0.15,
         "output_price_per_million_usd": 0.60,
         "lease_seconds": 120,
+        "require_postgresql": False,
     }
     values.update(overrides)
     return AiBudgetPolicy(**values)
