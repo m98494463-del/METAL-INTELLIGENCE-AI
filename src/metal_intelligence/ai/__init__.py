@@ -3,6 +3,8 @@
 from metal_intelligence.ai.openai_compatible import OpenAICompatibleProvider
 from metal_intelligence.ai.provider import (
     AiAnalysisResult,
+    AiTokenUsage,
+    RelationResults,
     AiProvider,
     AiProviderError,
     ArticleContext,
@@ -15,6 +17,8 @@ from metal_intelligence.ai.provider import (
 
 __all__ = [
     "AiAnalysisResult",
+    "AiTokenUsage",
+    "RelationResults",
     "AiProvider",
     "AiProviderError",
     "ArticleContext",
