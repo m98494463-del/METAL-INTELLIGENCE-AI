@@ -57,9 +57,30 @@ def upgrade() -> None:
         ["article_id"],
         unique=False,
     )
+    op.execute(
+        """
+        CREATE FUNCTION reject_excerpt_approval_event_mutation()
+        RETURNS trigger LANGUAGE plpgsql AS $
+        BEGIN
+            RAISE EXCEPTION 'article excerpt approval events are append-only';
+        END;
+        $
+        """
+    )
+    op.execute(
+        """
+        CREATE TRIGGER trg_excerpt_approval_events_append_only
+        BEFORE UPDATE OR DELETE ON article_excerpt_approval_events
+        FOR EACH ROW EXECUTE FUNCTION reject_excerpt_approval_event_mutation()
+        """
+    )
 
 
 def downgrade() -> None:
+    op.execute(
+        "DROP TRIGGER trg_excerpt_approval_events_append_only ON article_excerpt_approval_events"
+    )
+    op.execute("DROP FUNCTION reject_excerpt_approval_event_mutation()")
     op.drop_index(
         "ix_article_excerpt_approval_events_article_id",
         table_name="article_excerpt_approval_events",
