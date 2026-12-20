@@ -247,7 +247,9 @@ def _cmd_worker(max_jobs: int | None) -> int:
     return 1 if result.failed or result.lease_lost else 0
 
 
-def _resolve_reviewer_identity(token_env: str, issuer: str | None = None, subject: str | None = None):
+def _resolve_reviewer_identity(
+    token_env: str, issuer: str | None = None, subject: str | None = None
+):
     """Prefer a cryptographically verified OIDC token; allow explicit operator CLI only off-prod."""
     from metal_intelligence.services.reviews import VerifiedReviewerIdentity
 
