@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import threading
 import time
@@ -122,7 +123,7 @@ def _verify_rs256(signing_input: bytes, signature: bytes, jwk: dict[str, Any]) -
     if padding_length < 8:
         return False
     expected = b"\x00\x01" + (b"\xff" * padding_length) + b"\x00" + digest_info
-    return hashlib.compare_digest(decoded, expected)
+    return hmac.compare_digest(decoded, expected)
 
 
 class OIDCVerifier:
