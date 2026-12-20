@@ -34,7 +34,7 @@ def _poll_twice(factory, feed_id, feed_url: str, body: bytes):
             requested_url=url,
             final_url=url,
             status_code=200,
-            headers={"etag": '"concurrent-v1"'},
+            headers={"content-type": "application/rss+xml", "etag": '"concurrent-v1"'},
             body=body,
         )
 

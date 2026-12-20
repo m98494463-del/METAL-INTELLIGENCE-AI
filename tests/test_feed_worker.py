@@ -77,7 +77,11 @@ class DispatchFetcher:
                 requested_url=url,
                 final_url=url,
                 status_code=self.feed_response[0],
-                headers={**self.feed_headers, **dict(self.feed_response[1] or {})},
+                headers={
+                    "content-type": "application/rss+xml",
+                    **self.feed_headers,
+                    **dict(self.feed_response[1] or {}),
+                },
                 body=self.feed_response[2],
             )
         self.page_calls.append(url)

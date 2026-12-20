@@ -20,7 +20,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from metal_intelligence.extraction import EmptyArticleError, ExtractionError, extract_article
 from metal_intelligence.feeds.parsing import FeedParseError
-from metal_intelligence.fetching import FetchError, FetchResponse, fetch_url
+from metal_intelligence.fetching import (
+    FetchError,
+    FetchResponse,
+    fetch_url,
+    require_response_media_type,
+)
 from metal_intelligence.models import (
     SOURCE_KIND_FEED,
     Article,
@@ -260,6 +265,10 @@ def run_once(
                 requested_url = str(response.requested_url)
                 final_url = str(response.final_url)
                 body = bytes(response.body)
+                require_response_media_type(
+                    response.headers,
+                    {"text/html", "application/xhtml+xml"},
+                )
                 extracted = extract_article(body, headers=response.headers)
 
                 # صفحهٔ خالی (JS-رندر یا محتوای غیرمتنی) ذخیره نمی‌شود؛

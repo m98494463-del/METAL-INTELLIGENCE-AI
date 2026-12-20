@@ -11,6 +11,7 @@ from sqlalchemy.orm import sessionmaker
 import metal_intelligence.services.feeds as feed_service
 from metal_intelligence.db.base import Base
 from metal_intelligence.feeds.parsing import FeedParseError
+from metal_intelligence.fetching.http import UnsupportedResponseMediaTypeError
 from metal_intelligence.models import Article, FeedEntry, FeedState, Source
 from metal_intelligence.services.feeds import FeedPollError, poll_feed_source
 
@@ -68,6 +69,16 @@ class FakeFeedResponse:
     headers: dict[str, str] = field(default_factory=dict)
     body: bytes = b""
 
+    def __post_init__(self):
+        if self.status_code == 200 and not any(
+            key.lower() == "content-type" for key in self.headers
+        ):
+            object.__setattr__(
+                self,
+                "headers",
+                {"content-type": "application/rss+xml", **self.headers},
+            )
+
 
 class FakeFeedFetcher:
     """fetch جعلی با حافظهٔ درخواست‌ها برای بررسی هدرهای شرطی."""
@@ -118,7 +129,7 @@ def _fetcher_with_body(body: bytes, *, headers: dict[str, str] | None = None) ->
             requested_url=FEED_URL,
             final_url=FEED_URL,
             status_code=200,
-            headers=headers or {},
+            headers={"content-type": "application/rss+xml", **(headers or {})},
             body=body,
         )
     )
@@ -768,3 +779,26 @@ def test_empty_feed_creates_one_state_without_duplicate_insert(session_factory, 
         assert states[0].etag == '"empty-v1"'
         assert states[0].last_status == "fetched"
         assert session.scalars(select(FeedEntry)).all() == []
+
+
+def test_poll_rejects_non_xml_content_type(session_factory, feed_source):
+    fetcher = FakeFeedFetcher()
+    fetcher.enqueue(
+        FakeFeedResponse(
+            requested_url=FEED_URL,
+            final_url=FEED_URL,
+            status_code=200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            body=RSS_ETAGGED,
+        )
+    )
+
+    with session_factory() as session:
+        with pytest.raises(UnsupportedResponseMediaTypeError) as error:
+            poll_feed_source(
+                session,
+                source_id=feed_source,
+                source_url=FEED_URL,
+                fetch=fetcher,
+            )
+    assert error.type is UnsupportedResponseMediaTypeError

@@ -327,6 +327,7 @@ def test_non_success_status_is_rejected(monkeypatch):
 @pytest.mark.parametrize(
     ("status", "headers"),
     [
+        (200, [("Content-Type", "text/html"), ("content-type", "application/rss+xml")]),
         (200, [("Content-Length", "5"), ("content-length", "5")]),
         (200, [("Transfer-Encoding", "chunked"), ("transfer-encoding", "chunked")]),
         (200, [("Content-Encoding", "identity"), ("content-encoding", "identity")]),

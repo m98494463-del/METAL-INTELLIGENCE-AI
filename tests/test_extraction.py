@@ -321,3 +321,121 @@ def test_http_header_charset_checked_case_insensitively():
     result = extract_article(document, headers={"Content-Type": "text/html; charset=utf-8"})
 
     assert "مسی درخشان" in result.text
+
+
+def test_jsonld_date_published_is_used_before_time_element():
+    document = (
+        b"<html><head><script type='application/ld+json'>"
+        b'{"@context":"https://schema.org","@type":"NewsArticle",'
+        b'"datePublished":"2026-03-04T05:06:07+02:00",'
+        b'"dateModified":"2026-03-09T05:06:07+02:00"}'
+        b"</script></head><body>"
+        b"<aside><time datetime='2020-01-02T03:04:05Z'>Related story</time></aside>"
+        b"<article><p>Article body.</p>"
+        b"<time datetime='2021-01-02T03:04:05Z'>Updated label</time></article>"
+        b"</body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is not None
+    assert result.published_at.year == 2026
+    assert result.published_at.month == 3
+    assert result.published_at.utcoffset().total_seconds() == 2 * 3600
+
+
+def test_article_published_meta_has_priority_over_jsonld():
+    document = (
+        b"<html><head>"
+        b"<meta property='article:published_time' content='2026-12-17T10:52:10Z'>"
+        b"<script type='application/ld+json'>"
+        b'{"@type":"NewsArticle","datePublished":"2025-01-01T00:00:00Z"}'
+        b"</script></head><body><p>Text.</p></body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is not None
+    assert result.published_at.year == 2026
+
+
+def test_jsonld_graph_article_is_supported_but_webpage_date_is_ignored():
+    document = (
+        b"<html><head><script type='application/ld+json'>"
+        b'{"@graph":['
+        b'{"@type":"WebPage","datePublished":"2018-01-01T00:00:00Z"},'
+        b'{"@type":"https://schema.org/NewsArticle",'
+        b'"datePublished":"2026-08-09T10:11:12Z"}]}'
+        b"</script></head><body><p>Text.</p></body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is not None
+    assert result.published_at.year == 2026
+
+
+def test_malformed_or_oversized_jsonld_does_not_break_extraction():
+    malformed = b"<script type='application/ld+json'>{not valid json}</script><p>Article body.</p>"
+    result = extract_article(malformed)
+    assert result.published_at is None
+    assert result.text == "Article body."
+
+    oversized_payload = b" " * 65_537
+    oversized = (
+        b"<script type='application/ld+json'>"
+        + oversized_payload
+        + b"</script><p>Article body.</p>"
+    )
+    result = extract_article(oversized)
+    assert result.published_at is None
+    assert result.text == "Article body."
+
+
+def test_article_published_meta_beats_earlier_generic_date_meta():
+    document = (
+        b"<html><head>"
+        b"<meta name='date' content='2020-01-02T03:04:05Z'>"
+        b"<meta property='article:published_time' content='2026-12-17T10:52:10Z'>"
+        b"</head><body><article><p>Text.</p></article></body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is not None
+    assert result.published_at.year == 2026
+
+
+def test_jsonld_beats_generic_meta_date():
+    document = (
+        b"<html><head>"
+        b"<meta name='date' content='2020-01-02T03:04:05Z'>"
+        b"<script type='application/ld+json'>"
+        b'{"@type":"NewsArticle","datePublished":"2026-07-08T09:10:11Z"}'
+        b"</script></head><body><article><p>Text.</p></article></body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is not None
+    assert result.published_at.year == 2026
+
+
+def test_time_outside_article_or_main_is_not_a_published_date():
+    document = (
+        b"<html><body>"
+        b"<div><time datetime='2020-01-02T03:04:05Z'>A page date</time></div>"
+        b"<article><p>Article body.</p></article>"
+        b"</body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is None
+
+
+def test_article_time_beats_generic_meta_date():
+    document = (
+        b"<html><head><meta name='date' content='2020-01-02T03:04:05Z'></head>"
+        b"<body><article><p>Article body.</p>"
+        b"<time datetime='2026-10-11T12:13:14Z'>Published</time>"
+        b"</article></body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is not None
+    assert result.published_at.year == 2026

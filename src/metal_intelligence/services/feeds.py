@@ -22,7 +22,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from metal_intelligence.feeds.parsing import ParsedFeedEntry, parse_feed
-from metal_intelligence.fetching.http import validate_conditional_header
+from metal_intelligence.fetching.http import (
+    require_response_media_type,
+    validate_conditional_header,
+)
 from metal_intelligence.models import SOURCE_KIND_PAGE, FeedEntry, FeedState, Source
 from metal_intelligence.urls import normalize_source_url
 
@@ -161,8 +164,18 @@ def poll_feed_source(
             # بررسی محافظ مسیر fetchهای سفارشی (آزمون/جانشین) است.
             raise FeedPollError(f"Unexpected feed response status: {status_code}")
 
-        body = bytes(response.body)
         headers = response.headers or {}
+        require_response_media_type(
+            headers,
+            {
+                "application/atom+xml",
+                "application/rdf+xml",
+                "application/rss+xml",
+                "application/xml",
+                "text/xml",
+            },
+        )
+        body = bytes(response.body)
         entries = parse_feed(body, base_url=final_url)
 
         for attempt in range(2):
