@@ -306,7 +306,12 @@ def test_worker_summary_ids_are_uuids(session_factory):
         _add_source(session, "https://example.com/ids")
 
     def fake_fetch(url, **kwargs):
-        return FakeFetchResponse(requested_url=url, final_url=url, headers={"content-type": "text/html; charset=utf-8"}, body=HTML_PAGE)
+        return FakeFetchResponse(
+            requested_url=url,
+            final_url=url,
+            headers={"content-type": "text/html; charset=utf-8"},
+            body=HTML_PAGE,
+        )
 
     summary = run_once(session_factory, fetch=fake_fetch)
 
