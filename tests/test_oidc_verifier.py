@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import time
 
@@ -20,6 +21,47 @@ def _token(claims, header=None):
     first = _b64(json.dumps(header, separators=(",", ":")).encode())
     second = _b64(json.dumps(claims, separators=(",", ":")).encode())
     return f"{first}.{second}.{_b64(b'signature')}"
+
+
+# Deterministic RSA key used only to exercise the verifier's real PKCS#1 v1.5 path.
+# Never reuse this test key for any non-test signing operation.
+_TEST_RSA_N = int(
+    "a7fb3f6d7ac7ea433d6ae881db292951161ec3a240183479d9da5bd2bfa6ce90"
+    "f2163503941e1e46a4793cc678c6035fd48f3b050e29bd231332f152fb31bef9"
+    "ea8d23a3fca06a07e52b7caa7d116ab2259ca067c51b83e0114be2487c634d24"
+    "a3ffcf8a626a9bf766df881be11ac74ba9b23c81322b6b6d5e8ba7c5dcf8dd41"
+    "e51d0fa0df33dd28ba019a9241fcbe45745b28b6057730b43cd0d6c29cc85fb"
+    "1acff04482ac841056d0433116db72bb3b8cff8761e675678fb43e6f0aa15191"
+    "edafa69675a0cdf31217556f27ab6b423fc4dca6b6be22d01794c0890ada71f"
+    "612c50282a9452859c41522e283632a70f32d618e18cf43c96ebc3827ffefddb05",
+    16,
+)
+_TEST_RSA_D = int(
+    "12af21ff71e4319cd8047fa70df2f69b03cc59333f50d1e969bf5d6e440df034"
+    "f4105f462e1fe97b2f092326ea4110180523074c0926c05859e6d52bc72fe1c"
+    "f9774aa6daf884232ed9d1829386f0b0094a966b81416fae49dd7e46bee95f6"
+    "fb27d8a8c37a2de47a30b195489091b37029885f2d79a095badd04c89cfbf69"
+    "c596d560707f57ff88cc0cc4b4a0ff21754be2b5f64a3f215ed309752956845"
+    "1bacf675adb96167430ac4f5d4b1b88ecae123a63be004fabfb1cc183e472c551"
+    "78ff6a8c18d95fdae8f4d01eaebd0164f356a79265ffc34f0c00b3788293d2ab1"
+    "f5b73b663b0ef5a7df1369921f9e8d14ddfdbed979213575d9123f5cf1b0329a31",
+    16,
+)
+
+
+def _signed_test_token(claims):
+    header = _b64(json.dumps({"alg": "RS256", "kid": "test-key"}, separators=(",", ":")).encode())
+    payload = _b64(json.dumps(claims, separators=(",", ":")).encode())
+    signing_input = f"{header}.{payload}".encode("ascii")
+    digest_info = (
+        bytes.fromhex("3031300d060960864801650304020105000420")
+        + hashlib.sha256(signing_input).digest()
+    )
+    size = (_TEST_RSA_N.bit_length() + 7) // 8
+    padding_length = size - len(digest_info) - 3
+    encoded = b"\\x00\\x01" + (b"\\xff" * padding_length) + b"\\x00" + digest_info
+    signature = pow(int.from_bytes(encoded, "big"), _TEST_RSA_D, _TEST_RSA_N).to_bytes(size, "big")
+    return f"{header}.{payload}.{_b64(signature)}"
 
 
 def _verifier(monkeypatch, *, role="reviewer"):
@@ -172,3 +214,37 @@ def test_oidc_rejects_mismatched_authorized_party_even_with_single_audience(monk
     verifier = _verifier(monkeypatch)
     with pytest.raises(OIDCVerificationError, match="AuthorizedPartyMismatch"):
         verifier.verify(_token(_claims(azp="another-client")))
+
+
+
+def test_oidc_verifies_real_rs256_signature_and_rejects_tampering(monkeypatch):
+    issuer = "https://identity.example.test/realms/metals"
+
+    def fake_fetch(url, _timeout, _maximum):
+        if url.endswith("/.well-known/openid-configuration"):
+            return {"issuer": issuer, "jwks_uri": "https://identity.example.test/jwks"}
+        return {
+            "keys": [
+                {
+                    "kty": "RSA",
+                    "kid": "test-key",
+                    "use": "sig",
+                    "alg": "RS256",
+                    "n": _b64(_TEST_RSA_N.to_bytes(256, "big")),
+                    "e": _b64((65537).to_bytes(3, "big")),
+                }
+            ]
+        }
+
+    monkeypatch.setattr(oidc, "_fetch_json", fake_fetch)
+    verifier = OIDCVerifier(issuer=issuer, audience="metal-intelligence-cli")
+    claims = _claims()
+    verified = verifier.verify(_signed_test_token(claims))
+    assert verified.is_verified is True
+    assert verified.subject == "reviewer-123"
+
+    tampered = dict(claims, sub="attacker")
+    with pytest.raises(OIDCVerificationError, match="InvalidTokenSignature"):
+        verifier.verify(_signed_test_token(claims)[:-10] + _b64(b"tampered"))
+
+
