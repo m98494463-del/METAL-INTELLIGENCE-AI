@@ -1,4 +1,5 @@
 """Distributed fail-closed external AI rate, concurrency, and spend controls."""
+
 from __future__ import annotations
 
 import logging
@@ -6,7 +7,7 @@ import math
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, ROUND_CEILING
+from decimal import ROUND_CEILING, Decimal
 
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -164,10 +165,18 @@ def reserve_ai_usage(
             if rolling_spend + reserved_cost > _microusd(policy.rolling_spend_limit_usd):
                 logger.error("External AI request blocked: rolling spend ceiling reached")
                 raise AiBudgetError("AI rolling spend ceiling exceeded")
-            if (run_spend + reserved_cost) * 100 >= _microusd(policy.per_run_spend_limit_usd) * 80:
-                logger.warning("External AI per-run spend has reached at least 80 percent of its ceiling")
-            if (rolling_spend + reserved_cost) * 100 >= _microusd(policy.rolling_spend_limit_usd) * 80:
-                logger.warning("External AI rolling spend has reached at least 80 percent of its ceiling")
+            if (run_spend + reserved_cost) * 100 >= _microusd(
+                policy.per_run_spend_limit_usd
+            ) * 80:
+                logger.warning(
+                    "External AI per-run spend has reached at least 80 percent of its ceiling"
+                )
+            if (rolling_spend + reserved_cost) * 100 >= _microusd(
+                policy.rolling_spend_limit_usd
+            ) * 80:
+                logger.warning(
+                    "External AI rolling spend has reached at least 80 percent of its ceiling"
+                )
 
             event = AiUsageEvent(
                 run_id=run_id,
