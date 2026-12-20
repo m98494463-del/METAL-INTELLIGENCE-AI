@@ -15,7 +15,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -24,12 +24,20 @@ class OIDCVerificationError(ValueError):
     """Safe authentication failure; details never include token material."""
 
 
+_VERIFIED_CLAIMS_MARKER = object()
+
+
 @dataclass(frozen=True, slots=True)
 class VerifiedOIDCClaims:
     issuer: str
     subject: str
     audience: str
     roles: tuple[str, ...]
+    _verification_marker: object | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def is_verified(self) -> bool:
+        return self._verification_marker is _VERIFIED_CLAIMS_MARKER
 
 
 def _b64url(value: str, *, maximum: int = 16_384) -> bytes:
@@ -302,4 +310,5 @@ class OIDCVerifier:
             subject=subject,
             audience=self.audience,
             roles=tuple(roles),
+            _verification_marker=_VERIFIED_CLAIMS_MARKER,
         )
