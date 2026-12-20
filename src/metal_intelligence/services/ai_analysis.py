@@ -416,6 +416,13 @@ def analyze_article(
                 for decision in relations
             ):
                 raise AiAnalysisError("ExcerptOnlyRelationOutputExpandedBeyondApprovedText")
+        candidate_by_id = {candidate.article_id: candidate for candidate in candidates}
+        for decision in relations:
+            candidate = candidate_by_id[decision.target_id]
+            if candidate.rights_scope == "excerpt_only" and (
+                decision.reason is not None and len(decision.reason) > len(candidate.excerpt)
+            ):
+                raise AiAnalysisError("ExcerptOnlyRelationOutputExpandedBeyondApprovedCandidate")
         if external_provider:
             analysis_usage = getattr(result, "usage", None)
             relation_usage = getattr(raw_relations, "usage", None)
