@@ -3,6 +3,7 @@
 Only RS256 signatures from keys discovered through the configured HTTPS issuer
 are accepted. No unverified JWT claim is ever returned to the review service.
 """
+
 from __future__ import annotations
 
 import base64
@@ -91,9 +92,7 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _fetch_json(url: str, timeout: float, maximum: int) -> dict[str, Any]:
-    request = urllib.request.Request(
-        url, headers={"Accept": "application/json"}, method="GET"
-    )
+    request = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
     try:
         opener = urllib.request.build_opener(_NoRedirectHandler())
         with opener.open(request, timeout=timeout) as response:
@@ -142,9 +141,10 @@ def _verify_rs256(signing_input: bytes, signature: bytes, jwk: dict[str, Any]) -
     if signature_int >= modulus:
         return False
     decoded = pow(signature_int, exponent, modulus).to_bytes(size, "big")
-    digest_info = bytes.fromhex(
-        "3031300d060960864801650304020105000420"
-    ) + hashlib.sha256(signing_input).digest()
+    digest_info = (
+        bytes.fromhex("3031300d060960864801650304020105000420")
+        + hashlib.sha256(signing_input).digest()
+    )
     padding_length = size - len(digest_info) - 3
     if padding_length < 8:
         return False
@@ -247,9 +247,8 @@ class OIDCVerifier:
             raise OIDCVerificationError("InvalidToken")
         header = _json_segment(pieces[0])
         claims = _json_segment(pieces[1])
-        if (
-            header.get("alg") != "RS256"
-            or any(name in header for name in ("crit", "jku", "x5u", "jwk", "x5c"))
+        if header.get("alg") != "RS256" or any(
+            name in header for name in ("crit", "jku", "x5u", "jwk", "x5c")
         ):
             raise OIDCVerificationError("UnsupportedTokenAlgorithm")
         kid = header.get("kid")
