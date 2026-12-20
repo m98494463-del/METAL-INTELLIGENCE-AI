@@ -239,7 +239,6 @@ def _candidate_contexts(
     return candidates
 
 
-
 def _owned_relation_count(session: Session, article_id: UUID) -> int:
     return (
         session.scalar(
