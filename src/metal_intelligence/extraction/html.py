@@ -462,16 +462,16 @@ def extract_article(
     if len(paragraphs) > max_paragraphs:
         paragraphs = paragraphs[:max_paragraphs]
 
-    # اولویت تاریخ انتشار: متادیتای صریح، JSON-LD و سپس <time> داخل
-    # محتوای اصلی. تاریخ‌های موجود در JSON-LD فقط خوانده می‌شوند و هیچ
-    # اسکریپتی اجرا نمی‌شود.
+    # اولویت تاریخ انتشار: article:published_time، سپس JSON-LD و بعد
+    # <time> در ناحیهٔ مقاله. metaهای عمومی فقط fallback نهایی‌اند.
+    # JSON-LD صرفاً parse می‌شود؛ هیچ اسکریپتی اجرا نمی‌شود.
     published_at = _parse_published_at(article_meta_candidates)
     if published_at is None:
         published_at = _parse_published_at(jsonld_candidates)
     if published_at is None:
-        published_at = _parse_published_at(meta_candidates)
-    if published_at is None:
         published_at = _parse_published_at(time_candidates)
+    if published_at is None:
+        published_at = _parse_published_at(meta_candidates)
 
     return ExtractedArticle(
         title=title,
