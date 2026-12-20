@@ -3,10 +3,10 @@
 from metal_intelligence.models.ai import (
     AI_ANALYSIS_STATUSES,
     AI_RELATION_TYPES,
-    ArticleAnalysis,
-    ArticleRelation,
     AiProviderControl,
     AiUsageEvent,
+    ArticleAnalysis,
+    ArticleRelation,
 )
 from metal_intelligence.models.article import (
     ARTICLE_STATUSES,
@@ -46,6 +46,7 @@ __all__ = [
     "AiProviderControl",
     "AiUsageEvent",
     "ArticleReviewEvent",
+    "ArticleExcerptApprovalEvent",
     "ArticleExcerptApprovalEvent",
     "ArticleUrlAlias",
     "FeedEntry",
