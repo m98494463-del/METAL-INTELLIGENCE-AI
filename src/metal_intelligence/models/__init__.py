@@ -47,8 +47,6 @@ __all__ = [
     "AiUsageEvent",
     "ArticleReviewEvent",
     "ArticleExcerptApprovalEvent",
-    "ArticleExcerptApprovalEvent",
-    "ArticleExcerptApprovalEvent",
     "ArticleUrlAlias",
     "FeedEntry",
     "FeedState",
