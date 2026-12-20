@@ -5,6 +5,8 @@ from metal_intelligence.models.ai import (
     AI_RELATION_TYPES,
     ArticleAnalysis,
     ArticleRelation,
+    AiProviderControl,
+    AiUsageEvent,
 )
 from metal_intelligence.models.article import (
     ARTICLE_STATUSES,
@@ -37,6 +39,8 @@ __all__ = [
     "Article",
     "ArticleAnalysis",
     "ArticleRelation",
+    "AiProviderControl",
+    "AiUsageEvent",
     "ArticleReviewEvent",
     "ArticleUrlAlias",
     "FeedEntry",
