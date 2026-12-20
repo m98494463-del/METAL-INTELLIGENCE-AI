@@ -390,3 +390,42 @@ def test_malformed_or_oversized_jsonld_does_not_break_extraction():
     result = extract_article(oversized)
     assert result.published_at is None
     assert result.text == "Article body."
+
+
+def test_article_published_meta_beats_earlier_generic_date_meta():
+    document = (
+        b"<html><head>"
+        b"<meta name='date' content='2020-01-02T03:04:05Z'>"
+        b"<meta property='article:published_time' content='2026-12-17T10:52:10Z'>"
+        b"</head><body><article><p>Text.</p></article></body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is not None
+    assert result.published_at.year == 2026
+
+
+def test_jsonld_beats_generic_meta_date():
+    document = (
+        b"<html><head>"
+        b"<meta name='date' content='2020-01-02T03:04:05Z'>"
+        b"<script type='application/ld+json'>"
+        b'{"@type":"NewsArticle","datePublished":"2026-07-08T09:10:11Z"}'
+        b"</script></head><body><article><p>Text.</p></article></body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is not None
+    assert result.published_at.year == 2026
+
+
+def test_time_outside_article_or_main_is_not_a_published_date():
+    document = (
+        b"<html><body>"
+        b"<div><time datetime='2020-01-02T03:04:05Z'>A page date</time></div>"
+        b"<article><p>Article body.</p></article>"
+        b"</body></html>"
+    )
+    result = extract_article(document)
+
+    assert result.published_at is None
