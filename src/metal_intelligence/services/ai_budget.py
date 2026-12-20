@@ -168,8 +168,8 @@ def reserve_ai_usage(
                 )
                 or 0
             )
-            # One reservation represents one worker executing provider calls
-            # sequentially. request_count is for rate accounting, not concurrency.
+            # One reservation represents one analysis worker. Its provider calls are
+            # sequential, so it consumes one concurrency slot regardless of count.
             active_requests = (
                 session.scalar(
                     select(func.count(AiUsageEvent.id)).where(
@@ -183,7 +183,7 @@ def reserve_ai_usage(
             if recent_requests + request_count > policy.max_requests_per_minute:
                 logger.error("External AI request blocked: rate limit reached")
                 raise AiBudgetError("AI rate limit exceeded")
-            if active_requests + request_count > policy.max_concurrent_requests:
+            if active_requests + 1 > policy.max_concurrent_requests:
                 logger.error("External AI request blocked: concurrency limit reached")
                 raise AiBudgetError("AI concurrency limit exceeded")
             if run_spend + reserved_cost > _microusd(policy.per_run_spend_limit_usd):
