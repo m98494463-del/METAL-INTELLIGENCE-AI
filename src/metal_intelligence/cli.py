@@ -101,6 +101,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "publish-draft", help="ایجاد WordPress Draft برای مقالهٔ تأییدشده"
     )
     publish_parser.add_argument("--article-id", required=True, dest="article_id")
+
+    ai_parser = subparsers.add_parser(
+        "ai-analyze", help="تحلیل derived-data مقاله با provider mock یا provider سازگار"
+    )
+    ai_parser.add_argument("--article-id", dest="article_id", default=None)
+    ai_parser.add_argument("--limit", type=int, default=None)
+    ai_parser.add_argument("--provider", choices=["mock"], default=None)
+    ai_parser.add_argument("--model", default=None)
     return parser
 
 
@@ -220,6 +228,48 @@ def _cmd_worker(max_jobs: int | None) -> int:
         f"lease_lost={result.lease_lost}"
     )
     return 1 if result.failed or result.lease_lost else 0
+
+
+def _cmd_ai_analyze(
+    article_id: str | None,
+    limit: int | None,
+    provider_name: str | None,
+    model: str | None,
+) -> int:
+    from metal_intelligence.ai import MockAiProvider
+    from metal_intelligence.services.ai_analysis import analyze_article, analyze_articles
+
+    engine = None
+    try:
+        if article_id is not None and limit is not None:
+            raise ValueError("--limit cannot be used with --article-id")
+        settings = get_settings()
+        selected_provider = provider_name or settings.ai_provider
+        if selected_provider != "mock":
+            raise ValueError("Unsupported AI provider")
+        provider = MockAiProvider(model=model or settings.ai_model)
+        engine = create_database_engine(settings)
+        factory = create_session_factory(engine)
+        if article_id is not None:
+            parsed_id = uuid.UUID(article_id)
+            analysis = analyze_article(factory, parsed_id, provider)
+            print(
+                "AI analysis stored: "
+                f"article_id={analysis.article_id} "
+                f"provider={analysis.provider} model={analysis.model}"
+            )
+            return 0
+        summary = analyze_articles(factory, provider, limit=limit)
+    except Exception as exc:
+        # Do not print provider payloads, article text, DSN, or raw exceptions.
+        print(f"AI analysis failed ({type(exc).__name__}).", file=sys.stderr)
+        return 1
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+    print(f"AI analysis finished: analyzed={summary.analyzed} failed={summary.failed}.")
+    return 1 if summary.failed else 0
 
 
 def _cmd_source_add(name: str, url: str, kind: str, disabled: bool) -> int:
@@ -434,4 +484,6 @@ def main() -> int:
         )
     if args.command == "publish-draft":
         return _cmd_publish_draft(args.article_id)
+    if args.command == "ai-analyze":
+        return _cmd_ai_analyze(args.article_id, args.limit, args.provider, args.model)
     return 2

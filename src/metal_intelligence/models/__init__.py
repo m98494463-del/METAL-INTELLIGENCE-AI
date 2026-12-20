@@ -1,5 +1,11 @@
 """مدل‌های دامنه."""
 
+from metal_intelligence.models.ai import (
+    AI_ANALYSIS_STATUSES,
+    AI_RELATION_TYPES,
+    ArticleAnalysis,
+    ArticleRelation,
+)
 from metal_intelligence.models.article import (
     ARTICLE_STATUSES,
     LEGAL_BASES,
@@ -19,6 +25,8 @@ from metal_intelligence.models.source import (
 from metal_intelligence.models.wordpress_publication import WordPressPublication
 
 __all__ = [
+    "AI_ANALYSIS_STATUSES",
+    "AI_RELATION_TYPES",
     "ARTICLE_STATUSES",
     "JOB_STATUSES",
     "LEGAL_BASES",
@@ -27,6 +35,8 @@ __all__ = [
     "SOURCE_KIND_PAGE",
     "SOURCE_KINDS",
     "Article",
+    "ArticleAnalysis",
+    "ArticleRelation",
     "ArticleReviewEvent",
     "ArticleUrlAlias",
     "FeedEntry",

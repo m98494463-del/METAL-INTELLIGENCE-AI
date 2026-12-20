@@ -41,6 +41,18 @@ class Settings(BaseSettings):
     worker_retry_base_seconds: int = 30
     worker_retry_max_seconds: int = 3600
 
+    # Only the offline contract mock is enabled in this stage.  Real providers
+    # must be added behind AiProvider without weakening this boundary.
+    ai_provider: Literal["mock"] = "mock"
+    ai_model: str = "mock-v1"
+
+    @field_validator("ai_model")
+    @classmethod
+    def validate_ai_model(cls, value: str) -> str:
+        if not value or len(value) > 100 or any(ord(char) < 32 for char in value):
+            raise ValueError("ai_model must be a non-empty safe identifier")
+        return value
+
     @field_validator("wordpress_base_url")
     @classmethod
     def validate_wordpress_base_url(cls, value: str | None, info) -> str | None:  # noqa: ANN001

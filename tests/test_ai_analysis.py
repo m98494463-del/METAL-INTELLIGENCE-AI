@@ -1,0 +1,535 @@
+from __future__ import annotations
+
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from metal_intelligence.ai import (
+    AiAnalysisResult,
+    AiProviderError,
+    ArticleContext,
+    MockAiProvider,
+    RelationContext,
+    RelationDecision,
+    validate_analysis_result,
+    validate_relation_decisions,
+)
+from metal_intelligence.db.base import Base
+from metal_intelligence.models import Article, ArticleAnalysis, ArticleRelation, Reviewer, Source
+from metal_intelligence.services.ai_analysis import (
+    AiAnalysisError,
+    analyze_article,
+    analyze_articles,
+)
+
+
+def _factory():
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    return engine, sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+def _add_article(factory, url: str, title: str, text: str) -> Article:
+    with factory() as session:
+        source = Source(name=title, url=f"{url}/source")
+        session.add(source)
+        session.flush()
+        article = Article(
+            source_id=source.id,
+            requested_url=url,
+            url=url,
+            title=title,
+            extracted_text=text,
+            status="extracted",
+        )
+        session.add(article)
+        session.commit()
+        return article
+
+
+class _CountingProvider:
+    name = "test-provider"
+    model = "test-model-v1"
+    sends_data_externally = False
+
+    def __init__(self, *, on_analyze=None, fail=False, relation_target=None):
+        self.on_analyze = on_analyze
+        self.fail = fail
+        self.relation_target = relation_target
+        self.analysis_calls = 0
+        self.relation_calls = 0
+        self.last_article = None
+        self.last_relation_article = None
+        self.last_candidates = ()
+
+    def analyze(self, article):
+        self.analysis_calls += 1
+        self.last_article = article
+        if self.on_analyze is not None:
+            callback, self.on_analyze = self.on_analyze, None
+            callback()
+        if self.fail:
+            raise RuntimeError("private-provider-payload")
+        return AiAnalysisResult(
+            summary="structured summary",
+            translated_title="translated title",
+            translated_text="translated text",
+            extracted_data={"facts": [{"name": "metal", "value": "copper"}]},
+        )
+
+    def find_relations(self, article, candidates):
+        self.relation_calls += 1
+        self.last_relation_article = article
+        self.last_candidates = tuple(candidates)
+        if self.relation_target is None:
+            return ()
+        return (
+            RelationDecision(
+                target_id=self.relation_target,
+                relation_type="related",
+                confidence=0.75,
+                reason="test-relation",
+            ),
+        )
+
+
+def test_analysis_and_relations_are_separate_and_idempotent():
+    engine, factory = _factory()
+    try:
+        first = _add_article(
+            factory,
+            "https://news.example/copper-1",
+            "Copper news",
+            "Copper demand increased in markets.",
+        )
+        second = _add_article(
+            factory,
+            "https://news.example/copper-2",
+            "Copper production",
+            "Copper production recovered in markets.",
+        )
+        provider = MockAiProvider()
+        counted_analysis = 0
+        counted_relations = 0
+        original_analyze = provider.analyze
+        original_relations = provider.find_relations
+
+        def analyze(article):
+            nonlocal counted_analysis
+            counted_analysis += 1
+            return original_analyze(article)
+
+        def find_relations(article, candidates):
+            nonlocal counted_relations
+            counted_relations += 1
+            return original_relations(article, candidates)
+
+        provider.analyze = analyze
+        provider.find_relations = find_relations
+
+        analysis = analyze_article(factory, first.id, provider)
+        assert analysis.summary == "[mock] Copper demand increased in markets."
+        assert analysis.translated_title.startswith("[mock-fa]")
+        assert analysis.extracted_data["mock"] is True
+        assert analysis.completed_at is not None
+        with factory() as session:
+            relations = session.scalars(select(ArticleRelation)).all()
+            assert len(relations) == 1
+            assert {relations[0].article_id, relations[0].related_article_id} == {
+                first.id,
+                second.id,
+            }
+            assert session.get(Article, first.id).review_status == "pending"
+
+        again = analyze_article(factory, first.id, provider)
+        assert again.input_hash == analysis.input_hash
+        assert counted_analysis == 1
+        assert counted_relations == 1
+    finally:
+        engine.dispose()
+
+
+def test_new_candidate_during_analysis_does_not_invalidate_paid_work():
+    engine, factory = _factory()
+    try:
+        article = _add_article(factory, "https://news.example/a", "A", "Original article.")
+        inserted = []
+
+        def insert_new_article():
+            inserted.append(
+                _add_article(factory, "https://news.example/new", "New", "New candidate text.")
+            )
+
+        provider = _CountingProvider(on_analyze=insert_new_article)
+        analysis = analyze_article(factory, article.id, provider)
+
+        assert analysis.article_id == article.id
+        assert len(inserted) == 1
+        assert provider.analysis_calls == 1
+        assert provider.relation_calls == 1
+        # The newly arriving candidate is considered on future new-article
+        # analyses, but does not force the existing article through the provider.
+        analyze_article(factory, article.id, provider)
+        assert provider.analysis_calls == 1
+        assert provider.relation_calls == 1
+    finally:
+        engine.dispose()
+
+
+def test_only_change_to_the_analyzed_article_invalidates_its_hash():
+    engine, factory = _factory()
+    try:
+        article = _add_article(factory, "https://news.example/a", "A", "Original article.")
+        provider = _CountingProvider(
+            on_analyze=lambda: _change_article(factory, article.id, "Changed article text.")
+        )
+        with pytest.raises(AiAnalysisError) as error:
+            analyze_article(factory, article.id, provider)
+        assert error.value.error_type == "ArticleChangedDuringAnalysis"
+        with factory() as session:
+            assert session.get(ArticleAnalysis, article.id) is None
+    finally:
+        engine.dispose()
+
+
+def _change_article(factory, article_id, text):
+    with factory() as session:
+        article = session.get(Article, article_id)
+        article.extracted_text = text
+        session.commit()
+
+
+def test_relation_candidates_are_bounded_and_never_include_full_text():
+    engine, factory = _factory()
+    try:
+        source_text = "Source sentence. " + ("source private full body " * 3_000)
+        article = _add_article(factory, "https://news.example/source", "Source", source_text)
+        for index in range(25):
+            full_text = f"candidate-{index} opening sentence. " + (
+                f"FULL_BODY_SENTINEL_{index} " * 200
+            )
+            _add_article(
+                factory,
+                f"https://news.example/candidate-{index}",
+                f"Candidate {index}",
+                full_text,
+            )
+
+        provider = _CountingProvider()
+        analyze_article(factory, article.id, provider)
+
+        assert provider.last_article is not None
+        assert len(provider.last_article.text) <= 32_000
+        assert provider.last_relation_article is not None
+        assert len(provider.last_relation_article.excerpt) <= 1_200
+        assert len(provider.last_candidates) <= 15
+        assert all(len(candidate.excerpt) <= 500 for candidate in provider.last_candidates)
+        long_candidate_body = "candidate opening sentence. " + ("FULL_BODY_SENTINEL " * 200)
+        assert all(
+            len(candidate.excerpt) < len(long_candidate_body)
+            for candidate in provider.last_candidates
+        )
+        assert (
+            sum(
+                len(candidate.title or "") + len(candidate.excerpt)
+                for candidate in provider.last_candidates
+            )
+            <= 10_000
+        )
+    finally:
+        engine.dispose()
+
+
+def test_change_to_candidate_does_not_recompute_previous_analysis():
+    engine, factory = _factory()
+    try:
+        first = _add_article(factory, "https://news.example/a", "A", "Copper demand increased.")
+        _add_article(factory, "https://news.example/b", "B", "Copper production recovered.")
+        provider = _CountingProvider()
+        original = analyze_article(factory, first.id, provider)
+
+        with factory() as session:
+            candidate = session.scalar(select(Article).where(Article.title == "B"))
+            candidate.extracted_text = "Unrelated aluminum inventory."
+            session.commit()
+
+        again = analyze_article(factory, first.id, provider)
+        assert again.input_hash == original.input_hash
+        assert provider.analysis_calls == 1
+        assert provider.relation_calls == 1
+    finally:
+        engine.dispose()
+
+
+def test_batch_limit_counts_only_missing_or_stale_analyses():
+    engine, factory = _factory()
+    try:
+        first = _add_article(factory, "https://news.example/a", "A", "First text.")
+        _add_article(factory, "https://news.example/b", "B", "Second text.")
+        _add_article(factory, "https://news.example/c", "C", "Third text.")
+        provider = _CountingProvider()
+        analyze_article(factory, first.id, provider)
+
+        provider.analysis_calls = 0
+        provider.relation_calls = 0
+        summary = analyze_articles(factory, provider, limit=2)
+
+        assert summary.analyzed == 2
+        assert summary.failed == 0
+        assert provider.analysis_calls == 2
+        assert provider.relation_calls == 2
+        with factory() as session:
+            assert len(session.scalars(select(ArticleAnalysis)).all()) == 3
+    finally:
+        engine.dispose()
+
+
+def test_batch_reselects_article_when_its_own_hash_is_stale():
+    engine, factory = _factory()
+    try:
+        first = _add_article(factory, "https://news.example/a", "A", "First text.")
+        _add_article(factory, "https://news.example/b", "B", "Second text.")
+        provider = _CountingProvider()
+        analyze_article(factory, first.id, provider)
+        _change_article(factory, first.id, "Updated first text.")
+
+        provider.analysis_calls = 0
+        provider.relation_calls = 0
+        summary = analyze_articles(factory, provider, limit=1)
+
+        assert summary.analyzed == 1
+        assert provider.analysis_calls == 1
+        with factory() as session:
+            stored = session.get(ArticleAnalysis, first.id)
+            assert stored is not None
+            assert stored.summary == "structured summary"
+    finally:
+        engine.dispose()
+
+
+def test_invalid_relation_target_is_rejected_before_persistence():
+    engine, factory = _factory()
+    try:
+        article = _add_article(factory, "https://news.example/a", "A", "Article text.")
+        provider = _CountingProvider(relation_target=article.id)
+        with pytest.raises(AiAnalysisError) as error:
+            analyze_article(factory, article.id, provider)
+        assert error.value.error_type == "InvalidRelationTarget"
+        with factory() as session:
+            assert session.get(ArticleAnalysis, article.id) is None
+    finally:
+        engine.dispose()
+
+
+def test_provider_failure_hides_payload_and_preserves_no_partial_analysis():
+    engine, factory = _factory()
+    try:
+        article = _add_article(factory, "https://news.example/a", "A", "Article text.")
+        provider = _CountingProvider(fail=True)
+        with pytest.raises(AiAnalysisError) as error:
+            analyze_article(factory, article.id, provider)
+        assert "private-provider-payload" not in str(error.value)
+        assert error.value.error_type == "RuntimeError"
+        with factory() as session:
+            assert session.get(ArticleAnalysis, article.id) is None
+    finally:
+        engine.dispose()
+
+
+def test_batch_continues_after_one_provider_failure():
+    engine, factory = _factory()
+    try:
+        _add_article(factory, "https://news.example/a", "A", "First text.")
+        _add_article(factory, "https://news.example/b", "B", "Second text.")
+        provider = _CountingProvider(fail=True)
+        summary = analyze_articles(factory, provider)
+        assert summary.analyzed == 0
+        assert summary.failed == 2
+        assert summary.errors == ("RuntimeError", "RuntimeError")
+        assert "private-provider-payload" not in str(summary.errors)
+    finally:
+        engine.dispose()
+
+
+def test_provider_contract_rejects_non_json_data_and_invalid_relations():
+    article = ArticleContext(uuid4(), "Title", "Article text", "https://news.example/a")
+    candidate = RelationContext(uuid4(), "Other", "Opening excerpt.")
+    invalid = AiAnalysisResult(
+        summary="summary",
+        translated_title=None,
+        translated_text=None,
+        extracted_data={"not_json": float("nan")},
+    )
+    with pytest.raises(AiProviderError):
+        validate_analysis_result(invalid)
+
+    relation = RelationDecision(
+        target_id=article.article_id,
+        relation_type="related",
+        confidence=0.5,
+    )
+    with pytest.raises(AiProviderError):
+        validate_relation_decisions(
+            (relation,),
+            article=RelationContext(article.article_id, article.title, article.text),
+            candidates=(candidate,),
+        )
+
+
+def test_batch_limit_and_provider_identity_are_validated():
+    engine, factory = _factory()
+    try:
+        for invalid_limit in (0, -1, 1001, True):
+            with pytest.raises(ValueError):
+                analyze_articles(factory, _CountingProvider(), limit=invalid_limit)
+
+        article = _add_article(factory, "https://news.example/a", "A", "Article text.")
+
+        class InvalidProvider(_CountingProvider):
+            name = "invalid\nprovider"
+
+        with pytest.raises(AiAnalysisError) as error:
+            analyze_article(factory, article.id, InvalidProvider())
+        assert error.value.error_type == "InvalidProviderIdentity"
+    finally:
+        engine.dispose()
+
+
+def test_ai_migration_is_single_child_of_queue_revision():
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    root = Path(__file__).parents[1]
+    config = Config()
+    config.set_main_option("script_location", str(root / "migrations"))
+    scripts = ScriptDirectory.from_config(config)
+    assert scripts.get_heads() == ["20261220_0006"]
+    revision = scripts.get_revision("20261220_0006")
+    assert revision is not None
+    assert revision.down_revision == "20261219_0005"
+
+
+def _approve_article(factory, article_id, legal_basis):
+    from datetime import UTC, datetime
+
+    with factory() as session:
+        reviewer = Reviewer(
+            identity_provider="https://identity.example.test",
+            subject=f"reviewer-{uuid4()}",
+            display_name="External AI reviewer",
+        )
+        session.add(reviewer)
+        session.flush()
+        article = session.get(Article, article_id)
+        article.review_status = "approved"
+        article.reviewed_by = reviewer.id
+        article.reviewed_at = datetime.now(UTC)
+        article.legal_basis = legal_basis
+        session.commit()
+
+
+def test_external_provider_requires_human_approval_and_full_text_legal_basis():
+    engine, factory = _factory()
+    try:
+        pending = _add_article(
+            factory,
+            "https://news.example/pending",
+            "Copper pending",
+            "Copper demand is rising.",
+        )
+        provider = _CountingProvider()
+        provider.sends_data_externally = True
+
+        with pytest.raises(AiAnalysisError) as error:
+            analyze_article(factory, pending.id, provider)
+        assert error.value.error_type == "ArticleNotApprovedForExternalAI"
+        assert provider.analysis_calls == 0
+        assert provider.relation_calls == 0
+
+        excerpt_only = _add_article(
+            factory,
+            "https://news.example/excerpt",
+            "Copper excerpt",
+            "Copper supply is constrained.",
+        )
+        _approve_article(factory, excerpt_only.id, "excerpt_only")
+        with pytest.raises(AiAnalysisError) as error:
+            analyze_article(factory, excerpt_only.id, provider)
+        assert error.value.error_type == "ExcerptOnlyBlocksFullTextExternalAI"
+        assert provider.analysis_calls == 0
+    finally:
+        engine.dispose()
+
+
+def test_external_provider_candidates_must_be_approved_and_legally_cleared():
+    engine, factory = _factory()
+    try:
+        primary = _add_article(
+            factory, "https://news.example/primary", "Copper primary", "Copper demand rose."
+        )
+        approved_candidate = _add_article(
+            factory,
+            "https://news.example/approved",
+            "Copper approved",
+            "Copper mining output rose.",
+        )
+        pending_candidate = _add_article(
+            factory,
+            "https://news.example/pending",
+            "Copper pending",
+            "Copper demand changed.",
+        )
+        excerpt_candidate = _add_article(
+            factory,
+            "https://news.example/excerpt",
+            "Copper excerpt",
+            "Copper supply changed.",
+        )
+
+        _approve_article(factory, primary.id, "licensed")
+        _approve_article(factory, approved_candidate.id, "permission")
+        _approve_article(factory, excerpt_candidate.id, "excerpt_only")
+
+        provider = _CountingProvider()
+        provider.sends_data_externally = True
+        analyze_article(factory, primary.id, provider)
+
+        candidate_ids = {candidate.article_id for candidate in provider.last_candidates}
+        assert candidate_ids == {approved_candidate.id}
+        assert pending_candidate.id not in candidate_ids
+        assert excerpt_candidate.id not in candidate_ids
+    finally:
+        engine.dispose()
+
+
+def test_relation_candidates_are_ranked_by_keyword_overlap_not_recency_alone():
+    engine, factory = _factory()
+    try:
+        primary = _add_article(
+            factory,
+            "https://news.example/primary",
+            "Copper production",
+            "Copper mining output increased.",
+        )
+        relevant = _add_article(
+            factory,
+            "https://news.example/relevant",
+            "Copper supply",
+            "Copper supply expanded at major mines.",
+        )
+        _add_article(
+            factory,
+            "https://news.example/unrelated",
+            "Nickel market",
+            "Nickel inventory moved higher.",
+        )
+
+        provider = _CountingProvider()
+        analyze_article(factory, primary.id, provider)
+
+        assert [candidate.article_id for candidate in provider.last_candidates] == [relevant.id]
+    finally:
+        engine.dispose()
