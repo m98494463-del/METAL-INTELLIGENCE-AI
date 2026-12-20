@@ -221,6 +221,14 @@ METAL_AI_AI_API_KEY=<secret>
 METAL_AI_AI_BASE_URL=https://api.openai.com/v1
 METAL_AI_AI_TIMEOUT_SECONDS=45
 METAL_AI_AI_MAX_OUTPUT_TOKENS=4096
+METAL_AI_AI_MAX_INPUT_TOKENS=12000
+METAL_AI_AI_MAX_REQUESTS_PER_MINUTE=30
+METAL_AI_AI_MAX_CONCURRENT_REQUESTS=4
+METAL_AI_AI_PER_RUN_SPEND_LIMIT_USD=<numeric-budget>
+METAL_AI_AI_ROLLING_SPEND_LIMIT_USD=<numeric-budget>
+METAL_AI_AI_ROLLING_WINDOW_DAYS=30
+METAL_AI_AI_INPUT_PRICE_PER_MILLION_USD=<current-provider-price>
+METAL_AI_AI_OUTPUT_PRICE_PER_MILLION_USD=<current-provider-price>
 ~~~
 
 سپس فرمان زیر را اجرا کنید:
@@ -268,10 +276,11 @@ uv run --locked python -m metal_intelligence excerpt-approve \
 
 ### سقف مصرف AI
 
-Provider خارجی نیازمند قیمت ورودی و خروجی به ازای یک میلیون token، سقف input/output token، سقف درخواست در دقیقه، هم‌زمانی، سقف هزینهٔ هر run و سقف rolling است. این مقادیر با prefix METAL_AI_AI_ در .env یا secret/config store قرار می‌گیرند. قیمت باید با model و منطقهٔ billing واقعی مطابقت داشته باشد؛ بدون قیمت یا با usage ناقص درخواست رد می‌شود. PostgreSQL row lock هماهنگ‌کنندهٔ مشترک بین processهاست؛ ledger فقط شناسهٔ مقاله/run، provider/model، تعداد token، هزینه، وضعیت رزرو و خطای امن را ذخیره می‌کند و هیچ prompt یا متن مقاله‌ای در آن ثبت نمی‌شود.
+Provider خارجی نیازمند قیمت ورودی و خروجی به ازای یک میلیون token، سقف input/output token، سقف درخواست در دقیقه، هم‌زمانی، سقف هزینهٔ هر run و سقف rolling است. این مقادیر با prefix METAL_AI_AI_ در .env یا secret/config store قرار می‌گیرند. مقادیر `<current-provider-price>` و بودجه‌ها placeholder هستند و باید پیش از اجرا با قیمت جاری همان مدل/منطقه و سقف‌های واقعی جایگزین شوند؛ بدون قیمت یا با usage ناقص درخواست رد می‌شود. PostgreSQL row lock هماهنگ‌کنندهٔ مشترک بین processهاست؛ ledger فقط شناسهٔ مقاله/run، provider/model، تعداد token، هزینه، وضعیت رزرو و خطای امن را ذخیره می‌کند و هیچ prompt یا متن مقاله‌ای در آن ثبت نمی‌شود.
 
 ### عملیات و پاسخ به رخداد
 
+- پردازش خارجی فقط با PostgreSQL فعال می‌شود؛ در SQLite کنترل‌های توزیع‌شده قابل تضمین نیستند و Provider fail-closed می‌شود.
 - پیش از فعال‌سازی، اجرای migration تا revision 20261220_0009 و بررسی وجود جدول‌های ai_provider_controls و ai_usage_events اجباری است.
 - کلید AI و credentialهای OIDC را فقط در secret manager قرار دهید؛ token بازبین کوتاه‌عمر است و نباید در آرگومان command یا log قرار گیرد.
 - در رخداد افشای کلید، ابتدا provider را به mock تغییر دهید یا provider خارجی را از deployment بردارید، سپس کلید را در پنل provider revoke/rotate کنید و دسترسی OIDC بازبین مشکوک را غیرفعال کنید.
