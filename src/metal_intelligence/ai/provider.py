@@ -69,6 +69,7 @@ class AiProvider(Protocol):
     model: str
     # True means the provider sends article data to a third-party service.
     # Unknown implementations are treated as external by the service layer.
+    sends_data_externally: bool
 
     def analyze(self, article: ArticleContext) -> AiAnalysisResult:
         """Summarize, translate, and extract structured data for one article."""
