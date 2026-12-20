@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 from oidc_test_helpers import verified_reviewer_identity
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, delete, select
 from sqlalchemy.orm import sessionmaker
 
 from metal_intelligence.ai import (
