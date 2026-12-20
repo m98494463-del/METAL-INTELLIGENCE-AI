@@ -118,7 +118,7 @@ def _fetcher_with_body(body: bytes, *, headers: dict[str, str] | None = None) ->
             requested_url=FEED_URL,
             final_url=FEED_URL,
             status_code=200,
-            headers=headers or {},
+            headers={"content-type": "application/rss+xml", **(headers or {})},
             body=body,
         )
     )
@@ -768,3 +768,26 @@ def test_empty_feed_creates_one_state_without_duplicate_insert(session_factory, 
         assert states[0].etag == '"empty-v1"'
         assert states[0].last_status == "fetched"
         assert session.scalars(select(FeedEntry)).all() == []
+
+
+def test_poll_rejects_non_xml_content_type(session_factory, feed_source):
+    fetcher = FakeFeedFetcher()
+    fetcher.enqueue(
+        FakeFeedResponse(
+            requested_url=FEED_URL,
+            final_url=FEED_URL,
+            status_code=200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            body=RSS_ETAGGED,
+        )
+    )
+
+    with session_factory() as session:
+        with pytest.raises(Exception) as error:
+            poll_feed_source(
+                session,
+                source_id=feed_source,
+                source_url=FEED_URL,
+                fetch=fetcher,
+            )
+    assert type(error.value).__name__ == "UnsupportedResponseMediaTypeError"
