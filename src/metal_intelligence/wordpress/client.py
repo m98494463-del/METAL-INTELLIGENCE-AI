@@ -239,9 +239,7 @@ class WordPressClient:
             base = urlsplit(self.base_url)
             candidate = urlsplit(link)
             base_port = base.port or (443 if base.scheme == "https" else 80)
-            candidate_port = candidate.port or (
-                443 if candidate.scheme == "https" else 80
-            )
+            candidate_port = candidate.port or (443 if candidate.scheme == "https" else 80)
         except ValueError:
             return False
 
