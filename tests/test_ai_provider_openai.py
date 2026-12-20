@@ -293,7 +293,6 @@ def test_relation_confidence_is_bounded_and_finite(monkeypatch, confidence):
         )
 
 
-
 def test_provider_rejects_serialized_input_over_conservative_byte_ceiling(monkeypatch):
     def fail(*_args, **_kwargs):
         raise AssertionError("oversized request must be rejected before network")
