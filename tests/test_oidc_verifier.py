@@ -119,3 +119,28 @@ def test_oidc_rejects_short_rsa_keys_and_malformed_base64url():
     assert oidc._verify_rs256(b"payload", b"signature", tiny) is False
     with pytest.raises(OIDCVerificationError, match="InvalidToken"):
         oidc._b64url("bad+base64")
+
+
+
+def test_oidc_rejects_jwks_uri_outside_the_issuer_origin(monkeypatch):
+    issuer = "https://identity.example.test"
+
+    def fake_fetch(url, _timeout, _maximum):
+        assert url == issuer + "/.well-known/openid-configuration"
+        return {
+            "issuer": issuer,
+            "jwks_uri": "https://attacker.example/jwks",
+        }
+
+    monkeypatch.setattr(oidc, "_fetch_json", fake_fetch)
+    verifier = OIDCVerifier(issuer=issuer, audience="metal-intelligence-cli")
+    with pytest.raises(OIDCVerificationError, match="JWKSOriginMismatch"):
+        verifier._load_keys()
+
+
+def test_oidc_rejects_non_finite_numeric_date_claims(monkeypatch):
+    verifier = _verifier(monkeypatch)
+    with pytest.raises(OIDCVerificationError, match="TokenExpired"):
+        verifier.verify(_token(_claims(exp=float("inf"))))
+    with pytest.raises(OIDCVerificationError, match="IssuedAt"):
+        verifier.verify(_token(_claims(iat=float("nan"))))
