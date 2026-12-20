@@ -4,6 +4,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from oidc_test_helpers import verified_reviewer_identity
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
@@ -22,14 +23,13 @@ from metal_intelligence.ai import (
 from metal_intelligence.db.base import Base
 from metal_intelligence.models import (
     AiUsageEvent,
-    ArticleExcerptApprovalEvent,
     Article,
     ArticleAnalysis,
+    ArticleExcerptApprovalEvent,
     ArticleRelation,
     Reviewer,
     Source,
 )
-from oidc_test_helpers import verified_reviewer_identity
 from metal_intelligence.services.ai_analysis import (
     AiAnalysisError,
     analyze_article,
@@ -580,7 +580,9 @@ def test_relation_candidates_are_ranked_by_keyword_overlap_not_recency_alone():
 
 
 
-def test_excerpt_only_external_ai_receives_only_reviewed_range_and_publishes_no_full_text(monkeypatch):
+def test_excerpt_only_external_ai_receives_only_reviewed_range_and_publishes_no_full_text(
+    monkeypatch,
+):
     engine, factory = _factory()
     try:
         original = (
