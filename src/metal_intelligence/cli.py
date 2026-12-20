@@ -356,6 +356,7 @@ def _cmd_ai_analyze(
                 model=selected_model,
                 timeout_seconds=settings.ai_timeout_seconds,
                 max_output_tokens=settings.ai_max_output_tokens,
+                max_input_tokens=settings.ai_max_input_tokens,
             )
         else:
             raise ValueError("Unsupported AI provider")
