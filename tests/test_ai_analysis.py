@@ -332,6 +332,54 @@ def test_batch_limit_counts_only_missing_or_stale_analyses():
         engine.dispose()
 
 
+def test_batch_reselects_article_when_owned_relations_are_missing():
+    engine, factory = _factory()
+    try:
+        first = _add_article(
+            factory,
+            "https://news.example/copper-1",
+            "Copper news",
+            "Copper demand increased in markets.",
+        )
+        second = _add_article(
+            factory,
+            "https://news.example/copper-2",
+            "Copper production",
+            "Copper production recovered in markets.",
+        )
+        provider = _CountingProvider(relation_target=second.id)
+        analyze_article(factory, first.id, provider)
+
+        with factory() as session:
+            stored = session.get(ArticleAnalysis, first.id)
+            assert stored is not None
+            assert stored.relation_count == 1
+            session.execute(
+                delete(ArticleRelation).where(ArticleRelation.source_article_id == first.id)
+            )
+            session.commit()
+
+        provider.analysis_calls = 0
+        provider.relation_calls = 0
+        summary = analyze_articles(factory, provider, limit=1)
+
+        assert summary.analyzed == 1
+        assert summary.failed == 0
+        assert provider.analysis_calls == 1
+        assert provider.relation_calls == 1
+        with factory() as session:
+            stored = session.get(ArticleAnalysis, first.id)
+            assert stored is not None
+            assert stored.relation_count == 1
+            assert session.scalar(
+                select(ArticleRelation.id).where(
+                    ArticleRelation.source_article_id == first.id
+                )
+            ) is not None
+    finally:
+        engine.dispose()
+
+
 def test_batch_reselects_article_when_its_own_hash_is_stale():
     engine, factory = _factory()
     try:
