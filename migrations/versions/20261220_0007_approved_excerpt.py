@@ -1,4 +1,5 @@
 """Add reviewer-approved excerpt provenance for excerpt-only rights."""
+
 import sqlalchemy as sa
 from alembic import op
 
