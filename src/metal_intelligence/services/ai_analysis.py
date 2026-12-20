@@ -180,7 +180,7 @@ def _analysis_context(
     return ArticleContext(
         article_id=article.id,
         title=None if excerpt_only else article.title,
-        text=authorized_text[:min(_MAX_ARTICLE_ANALYSIS_CHARS, max_text_chars)],
+        text=authorized_text[: min(_MAX_ARTICLE_ANALYSIS_CHARS, max_text_chars)],
         url=article.url,
         rights_scope="excerpt_only" if excerpt_only else "full_text",
     )
@@ -243,9 +243,7 @@ def _candidate_contexts(
         excerpt_only = row.legal_basis == "excerpt_only"
         try:
             source_text = (
-                get_approved_excerpt(row)
-                if excerpt_only
-                else (row.extracted_text or "")[:2_000]
+                get_approved_excerpt(row) if excerpt_only else (row.extracted_text or "")[:2_000]
             )
         except ApprovedExcerptError:
             continue
