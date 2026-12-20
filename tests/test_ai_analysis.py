@@ -824,7 +824,6 @@ def test_mock_provider_obeys_excerpt_only_scope(monkeypatch):
         engine.dispose()
 
 
-
 def test_external_relation_candidates_keep_excerpt_rights_and_hide_original_title(monkeypatch):
     engine, factory = _factory()
     try:
@@ -885,7 +884,6 @@ def test_external_relation_candidates_keep_excerpt_rights_and_hide_original_titl
         engine.dispose()
 
 
-
 def test_external_ai_budget_fails_closed_on_sqlite_by_default():
     engine, factory = _factory()
     try:
@@ -910,7 +908,6 @@ def test_external_ai_budget_fails_closed_on_sqlite_by_default():
             assert session.scalars(select(AiUsageEvent)).all() == []
     finally:
         engine.dispose()
-
 
 
 def test_sequential_analysis_calls_consume_one_concurrency_slot():
