@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -47,21 +47,32 @@ class ArticleAlreadyReviewedError(ReviewError):
     """برای مقاله قبلاً تصمیم ثبت شده است."""
 
 
+_VERIFIED_REVIEWER_MARKER = object()
+
+
 @dataclass(frozen=True)
 class VerifiedReviewerIdentity:
-    """هویت بازبین؛ حالت verified فقط از claims خروجی OIDC ساخته می‌شود."""
+    """هویت بازبین؛ تنها factory مبتنی بر claims معتبر آن را verified می‌کند."""
 
     issuer: str
     subject: str
-    verified: bool = False
+    _verification_marker: object | None = field(default=None, repr=False, compare=False)
+
+    @property
+    def verified(self) -> bool:
+        return self._verification_marker is _VERIFIED_REVIEWER_MARKER
 
     @classmethod
     def from_verified_claims(cls, claims) -> VerifiedReviewerIdentity:
         from metal_intelligence.security.oidc import VerifiedOIDCClaims
 
-        if not isinstance(claims, VerifiedOIDCClaims):
+        if not isinstance(claims, VerifiedOIDCClaims) or not claims.is_verified:
             raise ValueError("reviewer identity must come from verified OIDC claims")
-        return cls(issuer=claims.issuer, subject=claims.subject, verified=True)
+        return cls(
+            issuer=claims.issuer,
+            subject=claims.subject,
+            _verification_marker=_VERIFIED_REVIEWER_MARKER,
+        )
 
 
 @dataclass(frozen=True)
