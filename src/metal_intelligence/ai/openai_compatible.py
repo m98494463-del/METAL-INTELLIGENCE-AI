@@ -183,10 +183,10 @@ class OpenAICompatibleProvider:
             "translated_text, extracted_data. Write Persian translations. "
             "Use null for unavailable text and an object for extracted_data. "
             + (
-                "RIGHTS SCOPE: excerpt-only. Use facts solely from the supplied approved excerpt; "
-                "do not add outside context, infer missing facts, or reconstruct omitted passages. "
-                "Keep every generated text field and the serialized extracted_data no longer "
-                "than the supplied excerpt. Set translated_title to null."
+                "RIGHTS SCOPE: excerpt-only. Set translated_title to null and "
+                "extracted_data to {}. summary and translated_text must be contiguous "
+                "verbatim spans of the supplied approved excerpt, or null; do not "
+                "paraphrase, infer missing facts, or add outside context."
                 if article.rights_scope == "excerpt_only"
                 else ""
             ),
@@ -230,10 +230,9 @@ class OpenAICompatibleProvider:
             candidate.rights_scope == "excerpt_only" for candidate in candidates
         )
         rights_instruction = (
-            "At least one supplied article has excerpt-only rights. Use only the exact "
-            "approved excerpts for those articles; do not infer from omitted text or outside "
-            "context. Keep each relation reason no longer than the shortest approved excerpt "
-            "used to support that relation."
+            "At least one supplied article has excerpt-only rights. A relation reason must be "
+            "a contiguous verbatim span of every excerpt-only article involved, or null; "
+            "do not infer from omitted text or outside context."
             if excerpt_limited
             else ""
         )

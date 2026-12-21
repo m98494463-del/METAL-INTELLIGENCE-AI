@@ -39,6 +39,7 @@ from metal_intelligence.services.ai_budget import (
 )
 
 _PROMPT_VERSION = "article-analysis-v2"
+_EXCERPT_OUTPUT_POLICY_VERSION = "verbatim-v1"
 _MAX_ARTICLE_ANALYSIS_CHARS = 32_000
 _MAX_CANDIDATES = 15
 _MAX_CANDIDATE_POOL = 100
@@ -152,7 +153,7 @@ def _provider_identity(provider: AiProvider) -> tuple[str, str]:
 
 
 def _input_hash(article: Article, provider: AiProvider) -> str:
-    """Hash only this article plus provider/model and the prompt version."""
+    """Hash the article, provider/model, prompt, and excerpt output policy."""
     name, model = _provider_identity(provider)
     payload = {
         "article": {
@@ -167,6 +168,8 @@ def _input_hash(article: Article, provider: AiProvider) -> str:
         "model": model,
         "prompt_version": _PROMPT_VERSION,
     }
+    if article.legal_basis == "excerpt_only":
+        payload["article"]["output_policy_version"] = _EXCERPT_OUTPUT_POLICY_VERSION
     encoded = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -324,14 +327,33 @@ def _canonical_pair(left: UUID, right: UUID) -> tuple[UUID, UUID]:
     return (left, right) if str(left) <= str(right) else (right, left)
 
 
+def _normalized_excerpt_text(value: str) -> str:
+    return " ".join(value.split()).casefold()
+
+
+def _is_approved_excerpt_text(value: str | None, excerpt: str) -> bool:
+    """Accept only empty values or verbatim text from the approved excerpt."""
+    if value is None:
+        return True
+    if not isinstance(value, str):
+        return False
+    normalized = _normalized_excerpt_text(value)
+    return not normalized or normalized in _normalized_excerpt_text(excerpt)
+
+
 def _validate_excerpt_derived_output(result: AiAnalysisResult, excerpt: str) -> None:
-    """Bound every generated field to the size of the reviewer-approved excerpt."""
-    serialized_data = json.dumps(result.extracted_data, ensure_ascii=False, allow_nan=False)
-    if (
-        (result.summary is not None and len(result.summary) > len(excerpt))
-        or result.translated_title is not None
-        or (result.translated_text is not None and len(result.translated_text) > len(excerpt))
-        or (bool(result.extracted_data) and len(serialized_data) > len(excerpt))
+    """Allow only output that is traceable to the reviewer-approved excerpt."""
+    if result.translated_title is not None:
+        raise AiAnalysisError("ExcerptOnlyOutputExpandedBeyondApprovedText")
+    if any(
+        not _is_approved_excerpt_text(value, excerpt)
+        for value in (result.summary, result.translated_text)
+    ):
+        raise AiAnalysisError("ExcerptOnlyOutputExpandedBeyondApprovedText")
+    if result.extracted_data:
+        raise AiAnalysisError("ExcerptOnlyOutputExpandedBeyondApprovedText")
+    if (result.summary is not None and len(result.summary) > len(excerpt)) or (
+        result.translated_text is not None and len(result.translated_text) > len(excerpt)
     ):
         raise AiAnalysisError("ExcerptOnlyOutputExpandedBeyondApprovedText")
 
@@ -412,15 +434,15 @@ def analyze_article(
         if excerpt_text is not None:
             _validate_excerpt_derived_output(result, excerpt_text)
             if any(
-                decision.reason is not None and len(decision.reason) > len(excerpt_text)
+                not _is_approved_excerpt_text(decision.reason, excerpt_text)
                 for decision in relations
             ):
                 raise AiAnalysisError("ExcerptOnlyRelationOutputExpandedBeyondApprovedText")
         candidate_by_id = {candidate.article_id: candidate for candidate in candidates}
         for decision in relations:
             candidate = candidate_by_id[decision.target_id]
-            if candidate.rights_scope == "excerpt_only" and (
-                decision.reason is not None and len(decision.reason) > len(candidate.excerpt)
+            if candidate.rights_scope == "excerpt_only" and not _is_approved_excerpt_text(
+                decision.reason, candidate.excerpt
             ):
                 raise AiAnalysisError("ExcerptOnlyRelationOutputExpandedBeyondApprovedCandidate")
         if external_provider:

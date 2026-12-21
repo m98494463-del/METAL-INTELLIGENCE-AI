@@ -32,6 +32,8 @@ from metal_intelligence.models import (
 )
 from metal_intelligence.services.ai_analysis import (
     AiAnalysisError,
+    _input_hash,
+    _validate_excerpt_derived_output,
     analyze_article,
     analyze_articles,
 )
@@ -114,10 +116,10 @@ class _CountingProvider:
             raise RuntimeError("private-provider-payload")
         excerpt_only = article.rights_scope == "excerpt_only"
         return AiAnalysisResult(
-            summary="bounded summary",
+            summary=article.text if excerpt_only else "bounded summary",
             translated_title=None if excerpt_only else "translated title",
             translated_text=article.text if excerpt_only else "translated text",
-            extracted_data={"metal": "copper"},
+            extracted_data={} if excerpt_only else {"metal": "copper"},
             usage=AiTokenUsage(input_tokens=200, output_tokens=100),
         )
 
@@ -128,13 +130,20 @@ class _CountingProvider:
         usage = AiTokenUsage(input_tokens=100, output_tokens=50) if candidates else None
         if self.relation_target is None:
             return RelationResults((), usage=usage)
+        reason = "test-relation"
+        if article.rights_scope == "excerpt_only" or any(
+            candidate.rights_scope == "excerpt_only"
+            for candidate in candidates
+            if candidate.article_id == self.relation_target
+        ):
+            reason = None
         return RelationResults(
             (
                 RelationDecision(
                     target_id=self.relation_target,
                     relation_type="related",
                     confidence=0.75,
-                    reason="test-relation",
+                    reason=reason,
                 ),
             ),
             usage=usage,
@@ -836,6 +845,85 @@ def test_ai_budget_reservations_enforce_distributed_requests_per_minute_limit():
             )
     finally:
         engine.dispose()
+
+
+def test_excerpt_only_output_accepts_only_approved_source_text():
+    excerpt = "APPROVED_COPPER_DEMAND COPPER_SUPPLY"
+    result = AiAnalysisResult(
+        summary="APPROVED_COPPER",
+        translated_title=None,
+        translated_text=excerpt,
+        extracted_data={},
+    )
+
+    _validate_excerpt_derived_output(result, excerpt)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        AiAnalysisResult(
+            summary="UNAPPROVED_INJECTION",
+            translated_title=None,
+            translated_text=None,
+            extracted_data={},
+        ),
+        AiAnalysisResult(
+            summary=None,
+            translated_title=None,
+            translated_text="UNAPPROVED_INJECTION",
+            extracted_data={},
+        ),
+        AiAnalysisResult(
+            summary=None,
+            translated_title=None,
+            translated_text=None,
+            extracted_data={"fact": "UNAPPROVED_INJECTION"},
+        ),
+        AiAnalysisResult(
+            summary=None,
+            translated_title=None,
+            translated_text=None,
+            extracted_data={"copper": "COPPER_DEMAND"},
+        ),
+    ],
+)
+def test_excerpt_only_output_rejects_unapproved_text(result):
+    with pytest.raises(AiAnalysisError) as error:
+        _validate_excerpt_derived_output(result, "APPROVED_COPPER_DEMAND")
+
+    assert error.value.error_type == "ExcerptOnlyOutputExpandedBeyondApprovedText"
+
+
+def test_excerpt_output_policy_version_invalidates_only_excerpt_hashes(monkeypatch):
+    excerpt_article = Article(
+        id=uuid4(),
+        title="Excerpt",
+        legal_basis="excerpt_only",
+        excerpt_source_hash="hash",
+        url="https://news.example/excerpt-policy",
+    )
+    full_article = Article(
+        id=uuid4(),
+        title="Full",
+        legal_basis="licensed",
+        url="https://news.example/full-policy",
+    )
+    monkeypatch.setattr(
+        "metal_intelligence.services.ai_analysis._authorized_article_text",
+        lambda article: "approved" if article.legal_basis == "excerpt_only" else "full",
+    )
+    provider = MockAiProvider()
+    excerpt_hash = _input_hash(excerpt_article, provider)
+    full_hash = _input_hash(full_article, provider)
+
+    monkeypatch.setattr(
+        "metal_intelligence.services.ai_analysis._EXCERPT_OUTPUT_POLICY_VERSION",
+        "verbatim-v2",
+    )
+
+    assert _input_hash(excerpt_article, provider) != excerpt_hash
+    assert _input_hash(full_article, provider) == full_hash
 
 
 def test_mock_provider_obeys_excerpt_only_scope(monkeypatch):

@@ -2,6 +2,7 @@
 
 from metal_intelligence.extraction.html import (
     EmptyArticleError,
+    EncodingError,
     ExtractedArticle,
     ExtractionError,
     UnsupportedContentTypeError,
@@ -10,6 +11,7 @@ from metal_intelligence.extraction.html import (
 
 __all__ = [
     "EmptyArticleError",
+    "EncodingError",
     "ExtractedArticle",
     "ExtractionError",
     "UnsupportedContentTypeError",

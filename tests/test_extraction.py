@@ -129,6 +129,41 @@ def test_invalid_http_charset_falls_back_to_utf8():
     assert result.paragraphs == ("فلزات",)
 
 
+def test_conflicting_known_charset_is_rejected():
+    document = "<html><body><p>نص فارسی</p></body></html>".encode()
+
+    with pytest.raises(ExtractionError):
+        extract_article(
+            document,
+            headers={"content-type": "text/html; charset=windows-1256"},
+        )
+
+
+def test_undecodable_body_is_rejected_instead_of_replaced():
+    document = "<html><body><p>سلام</p></body></html>".encode("cp1256")
+
+    with pytest.raises(ExtractionError):
+        extract_article(document, headers={"content-type": "text/html"})
+
+
+def test_correct_legacy_charset_is_preserved():
+    document = "<html><body><p>سلام</p></body></html>".encode("cp1256")
+
+    result = extract_article(
+        document,
+        headers={"content-type": "text/html; charset=cp1256"},
+    )
+
+    assert result.paragraphs == ("سلام",)
+
+
+def test_replacement_character_is_rejected():
+    document = "<html><body><p>bad \ufffd text</p></body></html>".encode("utf-8")
+
+    with pytest.raises(ExtractionError):
+        extract_article(document)
+
+
 def test_time_element_datetime_is_collected():
     document = (
         b"<html><body><article><time datetime='2026-01-02T03:04:05+02:00'>"
