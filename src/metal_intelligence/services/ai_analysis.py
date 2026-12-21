@@ -350,12 +350,57 @@ def _validate_excerpt_derived_output(result: AiAnalysisResult, excerpt: str) -> 
         for value in (result.summary, result.translated_text)
     ):
         raise AiAnalysisError("ExcerptOnlyOutputExpandedBeyondApprovedText")
-    if result.extracted_data:
+    if not isinstance(result.extracted_data, dict) or result.extracted_data:
         raise AiAnalysisError("ExcerptOnlyOutputExpandedBeyondApprovedText")
     if (result.summary is not None and len(result.summary) > len(excerpt)) or (
         result.translated_text is not None and len(result.translated_text) > len(excerpt)
     ):
         raise AiAnalysisError("ExcerptOnlyOutputExpandedBeyondApprovedText")
+
+
+def _stored_excerpt_output_is_valid(
+    session: Session, article: Article, analysis: ArticleAnalysis
+) -> bool:
+    """Check persisted excerpt-only fields and owned relation reasons."""
+    try:
+        excerpt: str | None = None
+        if article.legal_basis == "excerpt_only":
+            excerpt = get_approved_excerpt(article)
+            _validate_excerpt_derived_output(
+                AiAnalysisResult(
+                    summary=analysis.summary,
+                    translated_title=analysis.translated_title,
+                    translated_text=analysis.translated_text,
+                    extracted_data=analysis.extracted_data,
+                ),
+                excerpt,
+            )
+        if not analysis.relation_count:
+            return True
+
+        relations = session.scalars(
+            select(ArticleRelation).where(ArticleRelation.source_article_id == article.id)
+        ).all()
+        if excerpt is not None and any(
+            not _is_approved_excerpt_text(relation.reason, excerpt) for relation in relations
+        ):
+            return False
+        for relation in relations:
+            target_id = (
+                relation.related_article_id
+                if relation.article_id == article.id
+                else relation.article_id
+            )
+            target = session.get(Article, target_id)
+            if target is None:
+                return False
+            if target.legal_basis == "excerpt_only" and not _is_approved_excerpt_text(
+                relation.reason, get_approved_excerpt(target)
+            ):
+                return False
+        return True
+    except (AiAnalysisError, ApprovedExcerptError):
+        return False
 
 
 def analyze_article(
@@ -405,6 +450,20 @@ def analyze_article(
             _authorized_article_text(article) if article.legal_basis == "excerpt_only" else None
         )
         existing = session.get(ArticleAnalysis, article_id)
+        if existing is not None and existing.status == "completed":
+            if not _stored_excerpt_output_is_valid(session, article, existing):
+                try:
+                    session.execute(
+                        delete(ArticleRelation).where(
+                            ArticleRelation.source_article_id == article_id
+                        )
+                    )
+                    session.delete(existing)
+                    session.commit()
+                except SQLAlchemyError as exc:
+                    session.rollback()
+                    raise AiAnalysisError("AnalysisPersistenceFailed") from exc
+                existing = None
         if (
             existing is not None
             and existing.status == "completed"
@@ -510,6 +569,7 @@ def analyze_article(
                 and existing.status == "completed"
                 and existing.input_hash == input_hash
                 and existing.relation_count == _owned_relation_count(session, article_id)
+                and _stored_excerpt_output_is_valid(session, article, existing)
             ):
                 session.rollback()
                 return existing
@@ -607,6 +667,7 @@ def analyze_articles(
                     or analysis.status != "completed"
                     or analysis.input_hash != expected_hash
                     or analysis.relation_count != _owned_relation_count(session, article.id)
+                    or not _stored_excerpt_output_is_valid(session, article, analysis)
                 ):
                     article_ids.append(article.id)
                     if limit is not None and len(article_ids) >= limit:

@@ -534,6 +534,22 @@ def _approve_article(factory, article_id, legal_basis, subject=None):
         session.commit()
 
 
+def _approve_excerpt_for_test(factory, monkeypatch, article, original, excerpt, subject):
+    _approve_article(factory, article.id, "excerpt_only", subject=subject)
+    start = original.index(excerpt)
+    identity = verified_reviewer_identity(
+        monkeypatch, subject=subject, audience="metal-intelligence-test"
+    )
+    return approve_article_excerpt(
+        factory,
+        article_id=article.id,
+        identity=identity,
+        excerpt=excerpt,
+        source_start=start,
+        source_end=start + len(excerpt),
+    )
+
+
 def test_external_provider_requires_human_approval_and_full_text_legal_basis():
     engine, factory = _factory()
     try:
@@ -893,6 +909,117 @@ def test_excerpt_only_output_rejects_unapproved_text(result):
         _validate_excerpt_derived_output(result, "APPROVED_COPPER_DEMAND")
 
     assert error.value.error_type == "ExcerptOnlyOutputExpandedBeyondApprovedText"
+
+
+def test_stored_unapproved_excerpt_analysis_is_rebuilt(monkeypatch):
+    engine, factory = _factory()
+    try:
+        original = "PRIVATE. APPROVED_PASSAGE Copper demand. PRIVATE."
+        article = _add_article(factory, "https://news.example/stored-excerpt", "Excerpt", original)
+        excerpt = "APPROVED_PASSAGE Copper demand"
+        _approve_excerpt_for_test(
+            factory, monkeypatch, article, original, excerpt, "stored-excerpt-reviewer"
+        )
+        provider = _CountingProvider()
+        with factory() as session:
+            stored_article = session.get(Article, article.id)
+            session.add(
+                ArticleAnalysis(
+                    article_id=article.id,
+                    provider=provider.name,
+                    model=provider.model,
+                    input_hash=_input_hash(stored_article, provider),
+                    relation_count=0,
+                    status="completed",
+                    summary="UNAPPROVED_INJECTION",
+                    translated_title=None,
+                    translated_text=None,
+                    extracted_data={},
+                )
+            )
+            session.commit()
+
+        summary = analyze_articles(factory, provider)
+
+        assert summary.analyzed == 1
+        assert summary.failed == 0
+        assert provider.analysis_calls == 1
+        with factory() as session:
+            stored = session.get(ArticleAnalysis, article.id)
+            assert stored is not None
+            assert stored.summary == excerpt
+            assert "UNAPPROVED_INJECTION" not in (stored.summary or "")
+    finally:
+        engine.dispose()
+
+
+def test_stored_unapproved_relation_reason_is_rebuilt(monkeypatch):
+    engine, factory = _factory()
+    try:
+        source = _add_article(
+            factory,
+            "https://news.example/stored-source",
+            "Source",
+            "Copper demand increased.",
+        )
+        _approve_article(factory, source.id, "licensed")
+        candidate_original = "PRIVATE. APPROVED_CANDIDATE Copper supply. PRIVATE."
+        candidate = _add_article(
+            factory,
+            "https://news.example/stored-candidate",
+            "Candidate",
+            candidate_original,
+        )
+        excerpt = "APPROVED_CANDIDATE Copper supply"
+        _approve_excerpt_for_test(
+            factory,
+            monkeypatch,
+            candidate,
+            candidate_original,
+            excerpt,
+            "stored-candidate-reviewer",
+        )
+        provider = _CountingProvider(relation_target=candidate.id)
+        with factory() as session:
+            stored_source = session.get(Article, source.id)
+            left, right = sorted((source.id, candidate.id), key=str)
+            session.add(
+                ArticleAnalysis(
+                    article_id=source.id,
+                    provider=provider.name,
+                    model=provider.model,
+                    input_hash=_input_hash(stored_source, provider),
+                    relation_count=1,
+                    status="completed",
+                    summary="bounded summary",
+                    translated_title="translated title",
+                    translated_text="translated text",
+                    extracted_data={"metal": "copper"},
+                )
+            )
+            session.add(
+                ArticleRelation(
+                    article_id=left,
+                    related_article_id=right,
+                    source_article_id=source.id,
+                    relation_type="related",
+                    confidence=0.75,
+                    reason="UNAPPROVED_INJECTION",
+                )
+            )
+            session.commit()
+
+        analyze_article(factory, source.id, provider)
+
+        assert provider.analysis_calls == 1
+        with factory() as session:
+            relations = session.scalars(
+                select(ArticleRelation).where(ArticleRelation.source_article_id == source.id)
+            ).all()
+            assert len(relations) == 1
+            assert relations[0].reason is None
+    finally:
+        engine.dispose()
 
 
 def test_excerpt_output_policy_version_invalidates_only_excerpt_hashes(monkeypatch):
