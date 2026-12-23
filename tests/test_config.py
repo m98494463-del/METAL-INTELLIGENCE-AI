@@ -184,3 +184,42 @@ def test_external_ai_rejects_non_finite_prices_and_spend_limits():
         invalid[field] = float("nan")
         with pytest.raises(ValidationError):
             Settings(_env_file=None, database_url=database_url, **invalid)
+
+
+def _db_env(monkeypatch):
+    monkeypatch.setenv("METAL_AI_DATABASE_URL", "postgresql+psycopg://user:password@localhost/db")
+    monkeypatch.delenv("METAL_AI_OIDC_ID_TOKEN", raising=False)
+
+
+def test_unset_environment_fails_closed_to_production(monkeypatch):
+    monkeypatch.delenv("METAL_AI_ENVIRONMENT", raising=False)
+    _db_env(monkeypatch)
+    get_settings.cache_clear()
+
+    assert get_settings().environment == "production"
+
+
+def test_unset_environment_rejects_operator_review_identity(monkeypatch):
+    from metal_intelligence import cli
+
+    monkeypatch.delenv("METAL_AI_ENVIRONMENT", raising=False)
+    _db_env(monkeypatch)
+    get_settings.cache_clear()
+
+    with pytest.raises(ValueError, match="verified OIDC ID token"):
+        cli._resolve_reviewer_identity("METAL_AI_OIDC_ID_TOKEN", "https://idp.example", "alice")
+
+
+def test_explicit_development_still_allows_operator_review_identity(monkeypatch):
+    from metal_intelligence import cli
+
+    monkeypatch.setenv("METAL_AI_ENVIRONMENT", "development")
+    _db_env(monkeypatch)
+    get_settings.cache_clear()
+
+    identity, operator_trusted = cli._resolve_reviewer_identity(
+        "METAL_AI_OIDC_ID_TOKEN", "https://idp.example", "alice"
+    )
+
+    assert operator_trusted is True
+    assert identity.verified is False

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -356,6 +357,13 @@ def test_batch_reselects_article_when_owned_relations_are_missing():
             "Copper production",
             "Copper production recovered in markets.",
         )
+        # Batch orders by created_at and then UUID. Make the intended article
+        # deterministic instead of depending on randomly generated UUID order.
+        with factory() as session:
+            session.get(Article, first.id).created_at = datetime(2026, 1, 1, tzinfo=UTC)
+            session.get(Article, second.id).created_at = datetime(2026, 1, 2, tzinfo=UTC)
+            session.commit()
+
         provider = _CountingProvider(relation_target=second.id)
         analyze_article(factory, first.id, provider)
 
