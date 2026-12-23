@@ -74,7 +74,9 @@ def _budget_policy(**overrides):
     return AiBudgetPolicy(**values)
 
 
-def _add_article(factory, url: str, title: str, text: str) -> Article:
+def _add_article(
+    factory, url: str, title: str, text: str, *, created_at: datetime | None = None
+) -> Article:
     with factory() as session:
         source = Source(name=title, url=f"{url}/source")
         session.add(source)
@@ -87,6 +89,8 @@ def _add_article(factory, url: str, title: str, text: str) -> Article:
             extracted_text=text,
             status="extracted",
         )
+        if created_at is not None:
+            article.created_at = created_at
         session.add(article)
         session.commit()
         return article
@@ -401,8 +405,20 @@ def test_batch_reselects_article_when_owned_relations_are_missing():
 def test_batch_reselects_article_when_its_own_hash_is_stale():
     engine, factory = _factory()
     try:
-        first = _add_article(factory, "https://news.example/a", "A", "First text.")
-        _add_article(factory, "https://news.example/b", "B", "Second text.")
+        first = _add_article(
+            factory,
+            "https://news.example/a",
+            "A",
+            "First text.",
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        second = _add_article(
+            factory,
+            "https://news.example/b",
+            "B",
+            "Second text.",
+            created_at=datetime(2026, 1, 2, tzinfo=UTC),
+        )
         provider = _CountingProvider()
         analyze_article(factory, first.id, provider)
         _change_article(factory, first.id, "Updated first text.")
@@ -412,11 +428,51 @@ def test_batch_reselects_article_when_its_own_hash_is_stale():
         summary = analyze_articles(factory, provider, limit=1)
 
         assert summary.analyzed == 1
+        assert summary.failed == 0
         assert provider.analysis_calls == 1
+        assert provider.last_article is not None
+        assert provider.last_article.article_id == first.id
         with factory() as session:
             stored = session.get(ArticleAnalysis, first.id)
+            current = session.get(Article, first.id)
             assert stored is not None
+            assert current is not None
+            assert stored.input_hash == _input_hash(current, provider)
             assert stored.summary == "bounded summary"
+            assert session.get(ArticleAnalysis, second.id) is None
+    finally:
+        engine.dispose()
+
+
+def test_batch_limit_one_selects_oldest_missing_article():
+    engine, factory = _factory()
+    try:
+        older = _add_article(
+            factory,
+            "https://news.example/older",
+            "Older",
+            "Older text.",
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        newer = _add_article(
+            factory,
+            "https://news.example/newer",
+            "Newer",
+            "Newer text.",
+            created_at=datetime(2026, 1, 2, tzinfo=UTC),
+        )
+        provider = _CountingProvider()
+
+        summary = analyze_articles(factory, provider, limit=1)
+
+        assert summary.analyzed == 1
+        assert summary.failed == 0
+        assert provider.analysis_calls == 1
+        assert provider.last_article is not None
+        assert provider.last_article.article_id == older.id
+        with factory() as session:
+            assert session.get(ArticleAnalysis, older.id) is not None
+            assert session.get(ArticleAnalysis, newer.id) is None
     finally:
         engine.dispose()
 
