@@ -1534,4 +1534,3 @@ def test_postgres_integrity_error_fallback_revalidates_30_a_b_races(
             session.execute(analyses)
             session.commit()
         engine.dispose()
-
