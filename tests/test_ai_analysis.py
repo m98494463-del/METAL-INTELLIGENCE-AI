@@ -1493,11 +1493,11 @@ def test_postgres_integrity_error_fallback_revalidates_30_a_b_races(
             # the derived analysis row is rebuildable and may be removed per round.
             with factory() as session:
                 session.execute(
-delete(ArticleRelation).where(ArticleRelation.source_article_id == article.id)
+                    delete(ArticleRelation).where(
+                        ArticleRelation.source_article_id == article.id
+                    )
                 )
-                session.execute(
-                    delete(ArticleAnalysis).where(ArticleAnalysis.article_id == article.id)
-                )
+                session.execute(delete(ArticleAnalysis).where(ArticleAnalysis.article_id == article.id))
                 session.commit()
 
             current_winner = ArticleAnalysis(
