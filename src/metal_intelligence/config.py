@@ -23,7 +23,9 @@ class Settings(BaseSettings):
         case_sensitive=False,
     )
 
-    environment: Literal["development", "test", "production"] = "development"
+    # Fail closed: an unset METAL_AI_ENVIRONMENT must never enable operator-trusted
+    # review identities. Local work opts in explicitly with METAL_AI_ENVIRONMENT=development.
+    environment: Literal["development", "test", "production"] = "production"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     database_url: SecretStr
 

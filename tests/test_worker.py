@@ -174,6 +174,28 @@ def test_worker_does_not_persist_transient_fetch_failures(session_factory):
     assert summary_again.failed == 1
 
 
+def test_worker_rejects_invalid_encoding_without_persisting_article(session_factory):
+    with session_factory() as session:
+        source = _add_source(session, "https://example.com/bad-encoding")
+
+    def fake_fetch(url, **kwargs):
+        return FakeFetchResponse(
+            final_url=url,
+            requested_url=url,
+            headers={"content-type": "text/html"},
+            body="<html><body><p>سلام</p></body></html>".encode("cp1256"),
+        )
+
+    summary = run_once(session_factory, fetch=fake_fetch)
+
+    assert summary.extracted == 0
+    assert summary.failed == 1
+    assert summary.outcomes[0].source_id == source.id
+    assert summary.outcomes[0].error == "EncodingError"
+    with session_factory() as session:
+        assert session.scalars(select(Article)).all() == []
+
+
 def test_worker_deduplicates_sources_redirecting_to_same_article(session_factory):
     with session_factory() as session:
         _add_source(session, "https://example.com/feed-a")

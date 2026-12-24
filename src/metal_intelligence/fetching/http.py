@@ -47,6 +47,16 @@ _BLOCKED_SPECIAL_IPV4_NETWORKS = (
     ipaddress.ip_network("161.26.0.0/16"),
     ipaddress.ip_network("166.8.0.0/14"),
 )
+# Special-purpose or deprecated IPv6 ranges blocked explicitly. ``is_global`` follows the
+# registry bundled with the running interpreter and differs between patch releases (for
+# example 3fff::/20 is only non-global in newer Python builds), so the policy must not
+# depend on the interpreter version.
+_BLOCKED_SPECIAL_IPV6_NETWORKS = (
+    ipaddress.ip_network("::/96"),  # deprecated IPv4-compatible addresses (RFC 4291)
+    ipaddress.ip_network("fec0::/10"),  # deprecated site-local unicast (RFC 3879)
+    ipaddress.ip_network("3fff::/20"),  # documentation prefix (RFC 9637)
+    ipaddress.ip_network("5f00::/16"),  # SRv6 segment identifiers (RFC 9602)
+)
 
 
 class FetchError(Exception):
@@ -239,6 +249,9 @@ def _is_unsafe_public_address(
         return True
 
     if isinstance(address, ipaddress.IPv6Address):
+        if any(address in network for network in _BLOCKED_SPECIAL_IPV6_NETWORKS):
+            return True
+
         if any(address in prefix for prefix in _NAT64_PREFIXES):
             return True
 

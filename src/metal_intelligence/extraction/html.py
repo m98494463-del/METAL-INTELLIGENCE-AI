@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import codecs
 import json
 import re
 from collections.abc import Mapping
@@ -34,6 +35,10 @@ _META_PUBLISHED_PROPERTIES = (
 
 class ExtractionError(Exception):
     """ورودی قابل پردازش نیست."""
+
+
+class EncodingError(ExtractionError):
+    """رمزگشایی متن مبهم یا نامعتبر است و نباید ذخیره شود."""
 
 
 class EmptyArticleError(ExtractionError):
@@ -284,8 +289,37 @@ class _ArticleHTMLParser(HTMLParser):
         )
 
 
+def _known_encoding(value: str | None) -> str | None:
+    if not value:
+        return None
+    try:
+        return codecs.lookup(value).name
+    except LookupError:
+        return None
+
+
+def _try_decode(body: bytes, encoding: str | None) -> str | None:
+    if encoding is None:
+        return None
+    try:
+        return body.decode(encoding, errors="strict")
+    except (LookupError, UnicodeDecodeError):
+        return None
+
+
+def _require_clean_decoding(text: str) -> str:
+    if "\ufffd" in text:
+        raise EncodingError("Article text contains replacement characters.")
+    return text
+
+
 def _decode_body(body: bytes, headers: Mapping[str, str] | None) -> str:
-    """بدنهٔ بایت‌ها را با ترتیب charset هدر HTTP، متا و UTF-8 رمزگشایی می‌کند."""
+    """Decode strictly and reject ambiguous or undecodable text.
+
+    A declared legacy charset must not silently turn valid UTF-8 into mojibake.
+    An explicit UTF-8 HTTP header retains precedence over a conflicting meta tag;
+    otherwise conflicting successful decodings are rejected fail-closed.
+    """
     declared: str | None = None
     if headers:
         content_type = _header_value(headers, "content-type")
@@ -293,26 +327,36 @@ def _decode_body(body: bytes, headers: Mapping[str, str] | None) -> str:
         if match:
             declared = match.group(1).strip("\"'")
 
-    candidates: list[str] = []
-    if declared:
-        candidates.append(declared)
-
     meta_match = re.search(
         rb"""<meta[^>]+charset\s*=\s*["']?\s*([a-zA-Z0-9_\-]+)""",
         body[:4096],
         re.IGNORECASE,
     )
-    if meta_match:
-        candidates.append(meta_match.group(1).decode("ascii", errors="ignore"))
+    meta_declared = meta_match.group(1).decode("ascii", errors="ignore") if meta_match else None
 
-    candidates.append("utf-8")
+    header_encoding = _known_encoding(declared)
+    meta_encoding = _known_encoding(meta_declared)
+    header_text = _try_decode(body, header_encoding)
+    meta_text = _try_decode(body, meta_encoding)
+    utf8_text = _try_decode(body, "utf-8")
 
-    for encoding in candidates:
-        try:
-            return body.decode(encoding, errors="strict")
-        except (LookupError, UnicodeDecodeError):
-            continue
-    return body.decode("utf-8", errors="replace")
+    if header_encoding == "utf-8" and header_text is not None:
+        return _require_clean_decoding(header_text)
+
+    if header_encoding not in (None, "utf-8") and header_text is not None:
+        if utf8_text is not None and header_text != utf8_text:
+            raise EncodingError("Conflicting declared and UTF-8 text encodings.")
+        return _require_clean_decoding(header_text)
+
+    if meta_encoding is not None and meta_text is not None:
+        if utf8_text is not None and meta_text != utf8_text:
+            raise EncodingError("Conflicting meta and UTF-8 text encodings.")
+        return _require_clean_decoding(meta_text)
+
+    if utf8_text is not None:
+        return _require_clean_decoding(utf8_text)
+
+    raise EncodingError("Article text encoding is missing, invalid, or ambiguous.")
 
 
 def _jsonld_published_values(raw_json: str) -> list[str]:

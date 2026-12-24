@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -32,6 +34,8 @@ from metal_intelligence.models import (
 )
 from metal_intelligence.services.ai_analysis import (
     AiAnalysisError,
+    _input_hash,
+    _validate_excerpt_derived_output,
     analyze_article,
     analyze_articles,
 )
@@ -71,7 +75,9 @@ def _budget_policy(**overrides):
     return AiBudgetPolicy(**values)
 
 
-def _add_article(factory, url: str, title: str, text: str) -> Article:
+def _add_article(
+    factory, url: str, title: str, text: str, *, created_at: datetime | None = None
+) -> Article:
     with factory() as session:
         source = Source(name=title, url=f"{url}/source")
         session.add(source)
@@ -84,6 +90,8 @@ def _add_article(factory, url: str, title: str, text: str) -> Article:
             extracted_text=text,
             status="extracted",
         )
+        if created_at is not None:
+            article.created_at = created_at
         session.add(article)
         session.commit()
         return article
@@ -114,10 +122,10 @@ class _CountingProvider:
             raise RuntimeError("private-provider-payload")
         excerpt_only = article.rights_scope == "excerpt_only"
         return AiAnalysisResult(
-            summary="bounded summary",
+            summary=article.text if excerpt_only else "bounded summary",
             translated_title=None if excerpt_only else "translated title",
             translated_text=article.text if excerpt_only else "translated text",
-            extracted_data={"metal": "copper"},
+            extracted_data={} if excerpt_only else {"metal": "copper"},
             usage=AiTokenUsage(input_tokens=200, output_tokens=100),
         )
 
@@ -128,13 +136,20 @@ class _CountingProvider:
         usage = AiTokenUsage(input_tokens=100, output_tokens=50) if candidates else None
         if self.relation_target is None:
             return RelationResults((), usage=usage)
+        reason = "test-relation"
+        if article.rights_scope == "excerpt_only" or any(
+            candidate.rights_scope == "excerpt_only"
+            for candidate in candidates
+            if candidate.article_id == self.relation_target
+        ):
+            reason = None
         return RelationResults(
             (
                 RelationDecision(
                     target_id=self.relation_target,
                     relation_type="related",
                     confidence=0.75,
-                    reason="test-relation",
+                    reason=reason,
                 ),
             ),
             usage=usage,
@@ -347,6 +362,13 @@ def test_batch_reselects_article_when_owned_relations_are_missing():
             "Copper production",
             "Copper production recovered in markets.",
         )
+        # Batch orders by created_at and then UUID. Make the intended article
+        # deterministic instead of depending on randomly generated UUID order.
+        with factory() as session:
+            session.get(Article, first.id).created_at = datetime(2026, 1, 1, tzinfo=UTC)
+            session.get(Article, second.id).created_at = datetime(2026, 1, 2, tzinfo=UTC)
+            session.commit()
+
         provider = _CountingProvider(relation_target=second.id)
         analyze_article(factory, first.id, provider)
 
@@ -384,8 +406,20 @@ def test_batch_reselects_article_when_owned_relations_are_missing():
 def test_batch_reselects_article_when_its_own_hash_is_stale():
     engine, factory = _factory()
     try:
-        first = _add_article(factory, "https://news.example/a", "A", "First text.")
-        _add_article(factory, "https://news.example/b", "B", "Second text.")
+        first = _add_article(
+            factory,
+            "https://news.example/a",
+            "A",
+            "First text.",
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        second = _add_article(
+            factory,
+            "https://news.example/b",
+            "B",
+            "Second text.",
+            created_at=datetime(2026, 1, 2, tzinfo=UTC),
+        )
         provider = _CountingProvider()
         analyze_article(factory, first.id, provider)
         _change_article(factory, first.id, "Updated first text.")
@@ -395,11 +429,51 @@ def test_batch_reselects_article_when_its_own_hash_is_stale():
         summary = analyze_articles(factory, provider, limit=1)
 
         assert summary.analyzed == 1
+        assert summary.failed == 0
         assert provider.analysis_calls == 1
+        assert provider.last_article is not None
+        assert provider.last_article.article_id == first.id
         with factory() as session:
             stored = session.get(ArticleAnalysis, first.id)
+            current = session.get(Article, first.id)
             assert stored is not None
+            assert current is not None
+            assert stored.input_hash == _input_hash(current, provider)
             assert stored.summary == "bounded summary"
+            assert session.get(ArticleAnalysis, second.id) is None
+    finally:
+        engine.dispose()
+
+
+def test_batch_limit_one_selects_oldest_missing_article():
+    engine, factory = _factory()
+    try:
+        older = _add_article(
+            factory,
+            "https://news.example/older",
+            "Older",
+            "Older text.",
+            created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+        newer = _add_article(
+            factory,
+            "https://news.example/newer",
+            "Newer",
+            "Newer text.",
+            created_at=datetime(2026, 1, 2, tzinfo=UTC),
+        )
+        provider = _CountingProvider()
+
+        summary = analyze_articles(factory, provider, limit=1)
+
+        assert summary.analyzed == 1
+        assert summary.failed == 0
+        assert provider.analysis_calls == 1
+        assert provider.last_article is not None
+        assert provider.last_article.article_id == older.id
+        with factory() as session:
+            assert session.get(ArticleAnalysis, older.id) is not None
+            assert session.get(ArticleAnalysis, newer.id) is None
     finally:
         engine.dispose()
 
@@ -523,6 +597,22 @@ def _approve_article(factory, article_id, legal_basis, subject=None):
         article.reviewed_at = datetime.now(UTC)
         article.legal_basis = legal_basis
         session.commit()
+
+
+def _approve_excerpt_for_test(factory, monkeypatch, article, original, excerpt, subject):
+    _approve_article(factory, article.id, "excerpt_only", subject=subject)
+    start = original.index(excerpt)
+    identity = verified_reviewer_identity(
+        monkeypatch, subject=subject, audience="metal-intelligence-test"
+    )
+    return approve_article_excerpt(
+        factory,
+        article_id=article.id,
+        identity=identity,
+        excerpt=excerpt,
+        source_start=start,
+        source_end=start + len(excerpt),
+    )
 
 
 def test_external_provider_requires_human_approval_and_full_text_legal_basis():
@@ -838,6 +928,200 @@ def test_ai_budget_reservations_enforce_distributed_requests_per_minute_limit():
         engine.dispose()
 
 
+def test_excerpt_only_output_accepts_only_approved_source_text():
+    excerpt = "APPROVED_COPPER_DEMAND COPPER_SUPPLY"
+    result = AiAnalysisResult(
+        summary="APPROVED_COPPER",
+        translated_title=None,
+        translated_text=excerpt,
+        extracted_data={},
+    )
+
+    _validate_excerpt_derived_output(result, excerpt)
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        AiAnalysisResult(
+            summary="UNAPPROVED_INJECTION",
+            translated_title=None,
+            translated_text=None,
+            extracted_data={},
+        ),
+        AiAnalysisResult(
+            summary=None,
+            translated_title=None,
+            translated_text="UNAPPROVED_INJECTION",
+            extracted_data={},
+        ),
+        AiAnalysisResult(
+            summary=None,
+            translated_title=None,
+            translated_text=None,
+            extracted_data={"fact": "UNAPPROVED_INJECTION"},
+        ),
+        AiAnalysisResult(
+            summary=None,
+            translated_title=None,
+            translated_text=None,
+            extracted_data={"copper": "COPPER_DEMAND"},
+        ),
+    ],
+)
+def test_excerpt_only_output_rejects_unapproved_text(result):
+    with pytest.raises(AiAnalysisError) as error:
+        _validate_excerpt_derived_output(result, "APPROVED_COPPER_DEMAND")
+
+    assert error.value.error_type == "ExcerptOnlyOutputExpandedBeyondApprovedText"
+
+
+def test_stored_unapproved_excerpt_analysis_is_rebuilt(monkeypatch):
+    engine, factory = _factory()
+    try:
+        original = "PRIVATE. APPROVED_PASSAGE Copper demand. PRIVATE."
+        article = _add_article(factory, "https://news.example/stored-excerpt", "Excerpt", original)
+        excerpt = "APPROVED_PASSAGE Copper demand"
+        _approve_excerpt_for_test(
+            factory, monkeypatch, article, original, excerpt, "stored-excerpt-reviewer"
+        )
+        provider = _CountingProvider()
+        with factory() as session:
+            stored_article = session.get(Article, article.id)
+            session.add(
+                ArticleAnalysis(
+                    article_id=article.id,
+                    provider=provider.name,
+                    model=provider.model,
+                    input_hash=_input_hash(stored_article, provider),
+                    relation_count=0,
+                    status="completed",
+                    summary="UNAPPROVED_INJECTION",
+                    translated_title=None,
+                    translated_text=None,
+                    extracted_data={},
+                )
+            )
+            session.commit()
+
+        summary = analyze_articles(factory, provider)
+
+        assert summary.analyzed == 1
+        assert summary.failed == 0
+        assert provider.analysis_calls == 1
+        with factory() as session:
+            stored = session.get(ArticleAnalysis, article.id)
+            assert stored is not None
+            assert stored.summary == excerpt
+            assert "UNAPPROVED_INJECTION" not in (stored.summary or "")
+    finally:
+        engine.dispose()
+
+
+def test_stored_unapproved_relation_reason_is_rebuilt(monkeypatch):
+    engine, factory = _factory()
+    try:
+        source = _add_article(
+            factory,
+            "https://news.example/stored-source",
+            "Source",
+            "Copper demand increased.",
+        )
+        _approve_article(factory, source.id, "licensed")
+        candidate_original = "PRIVATE. APPROVED_CANDIDATE Copper supply. PRIVATE."
+        candidate = _add_article(
+            factory,
+            "https://news.example/stored-candidate",
+            "Candidate",
+            candidate_original,
+        )
+        excerpt = "APPROVED_CANDIDATE Copper supply"
+        _approve_excerpt_for_test(
+            factory,
+            monkeypatch,
+            candidate,
+            candidate_original,
+            excerpt,
+            "stored-candidate-reviewer",
+        )
+        provider = _CountingProvider(relation_target=candidate.id)
+        with factory() as session:
+            stored_source = session.get(Article, source.id)
+            left, right = sorted((source.id, candidate.id), key=str)
+            session.add(
+                ArticleAnalysis(
+                    article_id=source.id,
+                    provider=provider.name,
+                    model=provider.model,
+                    input_hash=_input_hash(stored_source, provider),
+                    relation_count=1,
+                    status="completed",
+                    summary="bounded summary",
+                    translated_title="translated title",
+                    translated_text="translated text",
+                    extracted_data={"metal": "copper"},
+                )
+            )
+            session.add(
+                ArticleRelation(
+                    article_id=left,
+                    related_article_id=right,
+                    source_article_id=source.id,
+                    relation_type="related",
+                    confidence=0.75,
+                    reason="UNAPPROVED_INJECTION",
+                )
+            )
+            session.commit()
+
+        analyze_article(factory, source.id, provider)
+
+        assert provider.analysis_calls == 1
+        with factory() as session:
+            relations = session.scalars(
+                select(ArticleRelation).where(ArticleRelation.source_article_id == source.id)
+            ).all()
+            assert len(relations) == 1
+            assert relations[0].reason is None
+    finally:
+        engine.dispose()
+
+
+def test_excerpt_output_policy_version_invalidates_only_excerpt_hashes(monkeypatch):
+    excerpt_article = Article(
+        id=uuid4(),
+        title="Excerpt",
+        legal_basis="excerpt_only",
+        excerpt_source_hash="hash",
+        url="https://news.example/excerpt-policy",
+    )
+    full_article = Article(
+        id=uuid4(),
+        title="Full",
+        legal_basis="licensed",
+        url="https://news.example/full-policy",
+    )
+    monkeypatch.setattr(
+        "metal_intelligence.services.ai_analysis._authorized_article_text",
+        lambda article: "approved" if article.legal_basis == "excerpt_only" else "full",
+    )
+    monkeypatch.setattr(
+        "metal_intelligence.services.ai_analysis._EXCERPT_OUTPUT_POLICY_VERSION",
+        "verbatim-v1",
+    )
+    provider = MockAiProvider()
+    excerpt_hash = _input_hash(excerpt_article, provider)
+    full_hash = _input_hash(full_article, provider)
+
+    monkeypatch.setattr(
+        "metal_intelligence.services.ai_analysis._EXCERPT_OUTPUT_POLICY_VERSION",
+        "verbatim-v2",
+    )
+
+    assert _input_hash(excerpt_article, provider) != excerpt_hash
+    assert _input_hash(full_article, provider) == full_hash
+
+
 def test_mock_provider_obeys_excerpt_only_scope(monkeypatch):
     engine, factory = _factory()
     try:
@@ -994,4 +1278,259 @@ def test_sequential_analysis_calls_consume_one_concurrency_slot():
                 policy=policy,
             )
     finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("stored_summary", "hash_mode", "stored_relation_count", "should_return"),
+    [
+        ("APPROVED_PASSAGE Copper demand", "current", 0, True),
+        ("approved_passage Copper demand", "current", 0, False),
+        ("APPROVED_PASSAGE Copper demand", "stale", 0, False),
+        ("APPROVED_PASSAGE Copper demand", "current", 1, False),
+    ],
+)
+def test_integrity_error_fallback_revalidates_concurrent_excerpt_analysis(
+    monkeypatch,
+    tmp_path,
+    stored_summary,
+    hash_mode,
+    stored_relation_count,
+    should_return,
+):
+    """Return a concurrent winner only when hash, count, and excerpt policy pass."""
+    from sqlalchemy.orm import Session
+
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'integrity-race.sqlite'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    injected = False
+    original_flush = Session.flush
+    try:
+        original = "PRIVATE. APPROVED_PASSAGE Copper demand. PRIVATE."
+        article = _add_article(
+            factory,
+            "https://news.example/integrity-race",
+            "Integrity race",
+            original,
+        )
+        excerpt = "APPROVED_PASSAGE Copper demand"
+        _approve_excerpt_for_test(
+            factory,
+            monkeypatch,
+            article,
+            original,
+            excerpt,
+            "integrity-race-reviewer",
+        )
+        provider = MockAiProvider()
+        with factory() as session:
+            approved_article = session.get(Article, article.id)
+            current_hash = _input_hash(approved_article, provider)
+
+        winner = ArticleAnalysis(
+            article_id=article.id,
+            provider=provider.name,
+            model=provider.model,
+            input_hash=current_hash if hash_mode == "current" else "0" * 64,
+            relation_count=stored_relation_count,
+            status="completed",
+            summary=stored_summary,
+            translated_title=None,
+            translated_text=excerpt,
+            extracted_data={},
+        )
+
+        def force_concurrent_winner(session, *args, **kwargs):
+            nonlocal injected
+            pending = next(
+                (
+                    item
+                    for item in session.new
+                    if isinstance(item, ArticleAnalysis) and item.article_id == article.id
+                ),
+                None,
+            )
+            if not injected and pending is not None:
+                injected = True
+                # Release the losing transaction's SQLite write lock, then commit
+                # a competing winner from another Session. Re-adding the losing
+                # object makes the subsequent flush hit the real primary-key
+                # constraint, rather than fabricating an IntegrityError.
+                session.rollback()
+                with factory() as concurrent_session:
+                    concurrent_session.add(winner)
+                    concurrent_session.commit()
+                session.add(pending)
+            return original_flush(session, *args, **kwargs)
+
+        monkeypatch.setattr(Session, "flush", force_concurrent_winner)
+
+        if should_return:
+            result = analyze_article(factory, article.id, provider)
+            assert result.summary == stored_summary
+        else:
+            with pytest.raises(AiAnalysisError) as error:
+                analyze_article(factory, article.id, provider)
+            assert error.value.error_type == "AnalysisConflict"
+            with factory() as session:
+                persisted = session.get(ArticleAnalysis, article.id)
+                assert persisted is not None
+                assert persisted.summary == stored_summary
+
+        assert injected is True
+    finally:
+        monkeypatch.setattr(Session, "flush", original_flush)
+        engine.dispose()
+
+
+def test_excerpt_matching_requires_exact_case_sensitive_contiguous_verbatim():
+    from metal_intelligence.services.ai_analysis import _is_approved_excerpt_text
+
+    excerpt = "COPPER demand  increased; supply recovered."
+    assert _is_approved_excerpt_text(None, excerpt)
+    assert _is_approved_excerpt_text("", excerpt)
+    assert _is_approved_excerpt_text("COPPER demand", excerpt)
+    assert _is_approved_excerpt_text("demand  increased", excerpt)
+    assert not _is_approved_excerpt_text("copper demand", excerpt)
+    assert not _is_approved_excerpt_text("COPPER demand increased", excerpt)
+    assert not _is_approved_excerpt_text("COPPER supply", excerpt)
+
+
+@pytest.mark.skipif(
+    not os.getenv("TEST_DATABASE_URL"),
+    reason="TEST_DATABASE_URL is required for PostgreSQL excerpt-race tests",
+)
+@pytest.mark.parametrize(
+    ("stored_summary", "hash_mode", "stored_relation_count", "should_return"),
+    [
+        ("APPROVED_PASSAGE Copper demand", "current", 0, True),
+        ("approved_passage Copper demand", "current", 0, False),
+        ("APPROVED_PASSAGE Copper demand", "stale", 0, False),
+        ("APPROVED_PASSAGE Copper demand", "current", 1, False),
+    ],
+)
+def test_postgres_integrity_error_fallback_revalidates_30_a_b_races(
+    monkeypatch,
+    stored_summary,
+    hash_mode,
+    stored_relation_count,
+    should_return,
+):
+    """Run 30 real PostgreSQL PK-conflict races for each valid/negative-control case."""
+    from sqlalchemy.orm import Session
+
+    engine = create_engine(
+        os.environ["TEST_DATABASE_URL"],
+        pool_pre_ping=True,
+        pool_size=4,
+        max_overflow=4,
+    )
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    original_flush = Session.flush
+    original = "PRIVATE. APPROVED_PASSAGE Copper demand. PRIVATE."
+    excerpt = "APPROVED_PASSAGE Copper demand"
+    subject = f"postgres-excerpt-race-{uuid4().hex}"
+    article = _add_article(
+        factory,
+        f"https://news.example/postgres-integrity-race/{uuid4()}",
+        "PostgreSQL integrity race",
+        original,
+    )
+
+    # This fixture writes immutable reviewer/audit events. Keep its source
+    # disabled and retain those append-only audit rows in the disposable CI DB.
+    with factory() as session:
+        source = session.get(Source, article.source_id)
+        assert source is not None
+        source.enabled = False
+        session.commit()
+
+    _approve_excerpt_for_test(
+        factory,
+        monkeypatch,
+        article,
+        original,
+        excerpt,
+        subject,
+    )
+    provider = MockAiProvider()
+    with factory() as session:
+        approved_article = session.get(Article, article.id)
+        assert approved_article is not None
+        current_hash = _input_hash(approved_article, provider)
+
+    current_article_id = article.id
+    current_winner = None
+    injected = False
+
+    def force_concurrent_winner(session, *args, **kwargs):
+        nonlocal injected
+        pending = next(
+            (
+                item
+                for item in session.new
+                if isinstance(item, ArticleAnalysis) and item.article_id == current_article_id
+            ),
+            None,
+        )
+        if not injected and pending is not None:
+            injected = True
+            # Release the losing transaction and its row lock, then commit a winner
+            # from a second Session. Re-flushing the loser triggers a real PK conflict.
+            session.rollback()
+            assert current_winner is not None
+            with factory() as concurrent_session:
+                concurrent_session.add(current_winner)
+                concurrent_session.commit()
+            session.add(pending)
+        return original_flush(session, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "flush", force_concurrent_winner)
+    try:
+        for _iteration in range(30):
+            # Reuse the same isolated article: the audit event is immutable, while
+            # the derived analysis row is rebuildable and may be removed per round.
+            with factory() as session:
+                rel = delete(ArticleRelation).where(ArticleRelation.source_article_id == article.id)
+                analyses = delete(ArticleAnalysis).where(ArticleAnalysis.article_id == article.id)
+                session.execute(rel)
+                session.execute(analyses)
+                session.commit()
+
+            current_winner = ArticleAnalysis(
+                article_id=article.id,
+                provider=provider.name,
+                model=provider.model,
+                input_hash=(current_hash if hash_mode == "current" else "0" * 64),
+                relation_count=stored_relation_count,
+                status="completed",
+                summary=stored_summary,
+                translated_title=None,
+                translated_text=excerpt,
+                extracted_data={},
+            )
+            injected = False
+
+            if should_return:
+                result = analyze_article(factory, article.id, provider)
+                assert result.summary == stored_summary
+            else:
+                with pytest.raises(AiAnalysisError) as error:
+                    analyze_article(factory, article.id, provider)
+                assert error.value.error_type == "AnalysisConflict"
+                with factory() as session:
+                    persisted = session.get(ArticleAnalysis, article.id)
+                    assert persisted is not None
+                    assert persisted.summary == stored_summary
+
+            assert injected is True
+    finally:
+        monkeypatch.setattr(Session, "flush", original_flush)
+        with factory() as session:
+            rel = delete(ArticleRelation).where(ArticleRelation.source_article_id == article.id)
+            analyses = delete(ArticleAnalysis).where(ArticleAnalysis.article_id == article.id)
+            session.execute(rel)
+            session.execute(analyses)
+            session.commit()
         engine.dispose()

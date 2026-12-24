@@ -410,6 +410,47 @@ def test_multicast_nat64_private_6to4_and_azure_platform_targets_are_rejected(ad
         fetch_module._validated_public_addresses([ipaddress.ip_address(address)])
 
 
+@pytest.mark.parametrize(
+    "address",
+    [
+        "::7f00:1",  # IPv4-compatible 127.0.0.1
+        "::a00:1",  # IPv4-compatible 10.0.0.1
+        "::a9fe:a9fe",  # IPv4-compatible 169.254.169.254
+        "fec0::1",
+        "fec0:0:0:1::1",
+        "3fff::1",
+        "3fff:fff:ffff:ffff::1",
+        "5f00::1",
+        "5f00:ffff::1",
+    ],
+)
+def test_deprecated_reserved_and_documentation_ipv6_ranges_are_rejected(address):
+    with pytest.raises(UnsafeTargetError):
+        fetch_module._validated_public_addresses([ipaddress.ip_address(address)])
+
+
+def test_explicit_ipv6_blocklist_does_not_depend_on_interpreter_is_global():
+    # Every edge of every explicit range must be rejected by _is_unsafe_public_address
+    # itself, regardless of what this Python version's is_global says about it.
+    for network in fetch_module._BLOCKED_SPECIAL_IPV6_NETWORKS:
+        for address in (
+            network.network_address,
+            network.network_address + 1,
+            network.broadcast_address,
+        ):
+            assert fetch_module._is_unsafe_public_address(address), str(address)
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["2606:4700:4700::1111", "2001:4860:4860::8888", "2a00:1450:4001:81b::200e", "8.8.8.8"],
+)
+def test_ordinary_public_addresses_remain_allowed(address):
+    resolved = fetch_module._validated_public_addresses([ipaddress.ip_address(address)])
+
+    assert [str(item) for item in resolved] == [address]
+
+
 def test_ipv4_mapped_ipv6_is_validated_as_ipv4():
     mapped_private = ipaddress.ip_address("::ffff:10.0.0.1")
 

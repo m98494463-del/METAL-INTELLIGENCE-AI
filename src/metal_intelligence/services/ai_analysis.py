@@ -39,6 +39,7 @@ from metal_intelligence.services.ai_budget import (
 )
 
 _PROMPT_VERSION = "article-analysis-v2"
+_EXCERPT_OUTPUT_POLICY_VERSION = "verbatim-v2"
 _MAX_ARTICLE_ANALYSIS_CHARS = 32_000
 _MAX_CANDIDATES = 15
 _MAX_CANDIDATE_POOL = 100
@@ -152,7 +153,7 @@ def _provider_identity(provider: AiProvider) -> tuple[str, str]:
 
 
 def _input_hash(article: Article, provider: AiProvider) -> str:
-    """Hash only this article plus provider/model and the prompt version."""
+    """Hash the article, provider/model, prompt, and excerpt output policy."""
     name, model = _provider_identity(provider)
     payload = {
         "article": {
@@ -167,6 +168,8 @@ def _input_hash(article: Article, provider: AiProvider) -> str:
         "model": model,
         "prompt_version": _PROMPT_VERSION,
     }
+    if article.legal_basis == "excerpt_only":
+        payload["article"]["output_policy_version"] = _EXCERPT_OUTPUT_POLICY_VERSION
     encoded = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -324,16 +327,75 @@ def _canonical_pair(left: UUID, right: UUID) -> tuple[UUID, UUID]:
     return (left, right) if str(left) <= str(right) else (right, left)
 
 
+def _is_approved_excerpt_text(value: str | None, excerpt: str) -> bool:
+    """Accept only empty values or exact, contiguous, case-sensitive excerpt spans."""
+    if value is None:
+        return True
+    if not isinstance(value, str):
+        return False
+    return value == "" or value in excerpt
+
+
 def _validate_excerpt_derived_output(result: AiAnalysisResult, excerpt: str) -> None:
-    """Bound every generated field to the size of the reviewer-approved excerpt."""
-    serialized_data = json.dumps(result.extracted_data, ensure_ascii=False, allow_nan=False)
-    if (
-        (result.summary is not None and len(result.summary) > len(excerpt))
-        or result.translated_title is not None
-        or (result.translated_text is not None and len(result.translated_text) > len(excerpt))
-        or (bool(result.extracted_data) and len(serialized_data) > len(excerpt))
+    """Allow only output that is traceable to the reviewer-approved excerpt."""
+    if result.translated_title is not None:
+        raise AiAnalysisError("ExcerptOnlyOutputExpandedBeyondApprovedText")
+    if any(
+        not _is_approved_excerpt_text(value, excerpt)
+        for value in (result.summary, result.translated_text)
     ):
         raise AiAnalysisError("ExcerptOnlyOutputExpandedBeyondApprovedText")
+    if not isinstance(result.extracted_data, dict) or result.extracted_data:
+        raise AiAnalysisError("ExcerptOnlyOutputExpandedBeyondApprovedText")
+    if (result.summary is not None and len(result.summary) > len(excerpt)) or (
+        result.translated_text is not None and len(result.translated_text) > len(excerpt)
+    ):
+        raise AiAnalysisError("ExcerptOnlyOutputExpandedBeyondApprovedText")
+
+
+def _stored_excerpt_output_is_valid(
+    session: Session, article: Article, analysis: ArticleAnalysis
+) -> bool:
+    """Check persisted excerpt-only fields and owned relation reasons."""
+    try:
+        excerpt: str | None = None
+        if article.legal_basis == "excerpt_only":
+            excerpt = get_approved_excerpt(article)
+            _validate_excerpt_derived_output(
+                AiAnalysisResult(
+                    summary=analysis.summary,
+                    translated_title=analysis.translated_title,
+                    translated_text=analysis.translated_text,
+                    extracted_data=analysis.extracted_data,
+                ),
+                excerpt,
+            )
+        if not analysis.relation_count:
+            return True
+
+        relations = session.scalars(
+            select(ArticleRelation).where(ArticleRelation.source_article_id == article.id)
+        ).all()
+        if excerpt is not None and any(
+            not _is_approved_excerpt_text(relation.reason, excerpt) for relation in relations
+        ):
+            return False
+        for relation in relations:
+            target_id = (
+                relation.related_article_id
+                if relation.article_id == article.id
+                else relation.article_id
+            )
+            target = session.get(Article, target_id)
+            if target is None:
+                return False
+            if target.legal_basis == "excerpt_only" and not _is_approved_excerpt_text(
+                relation.reason, get_approved_excerpt(target)
+            ):
+                return False
+        return True
+    except (AiAnalysisError, ApprovedExcerptError):
+        return False
 
 
 def analyze_article(
@@ -383,6 +445,20 @@ def analyze_article(
             _authorized_article_text(article) if article.legal_basis == "excerpt_only" else None
         )
         existing = session.get(ArticleAnalysis, article_id)
+        if existing is not None and existing.status == "completed":
+            if not _stored_excerpt_output_is_valid(session, article, existing):
+                try:
+                    session.execute(
+                        delete(ArticleRelation).where(
+                            ArticleRelation.source_article_id == article_id
+                        )
+                    )
+                    session.delete(existing)
+                    session.commit()
+                except SQLAlchemyError as exc:
+                    session.rollback()
+                    raise AiAnalysisError("AnalysisPersistenceFailed") from exc
+                existing = None
         if (
             existing is not None
             and existing.status == "completed"
@@ -412,15 +488,15 @@ def analyze_article(
         if excerpt_text is not None:
             _validate_excerpt_derived_output(result, excerpt_text)
             if any(
-                decision.reason is not None and len(decision.reason) > len(excerpt_text)
+                not _is_approved_excerpt_text(decision.reason, excerpt_text)
                 for decision in relations
             ):
                 raise AiAnalysisError("ExcerptOnlyRelationOutputExpandedBeyondApprovedText")
         candidate_by_id = {candidate.article_id: candidate for candidate in candidates}
         for decision in relations:
             candidate = candidate_by_id[decision.target_id]
-            if candidate.rights_scope == "excerpt_only" and (
-                decision.reason is not None and len(decision.reason) > len(candidate.excerpt)
+            if candidate.rights_scope == "excerpt_only" and not _is_approved_excerpt_text(
+                decision.reason, candidate.excerpt
             ):
                 raise AiAnalysisError("ExcerptOnlyRelationOutputExpandedBeyondApprovedCandidate")
         if external_provider:
@@ -488,6 +564,7 @@ def analyze_article(
                 and existing.status == "completed"
                 and existing.input_hash == input_hash
                 and existing.relation_count == _owned_relation_count(session, article_id)
+                and _stored_excerpt_output_is_valid(session, article, existing)
             ):
                 session.rollback()
                 return existing
@@ -530,16 +607,34 @@ def analyze_article(
         raise
     except IntegrityError as exc:
         # A concurrent analyzer may have won the same article row. Return its
-        # result only when it represents the exact same article/provider input.
-        with session_factory() as session:
-            existing = session.get(ArticleAnalysis, article_id)
-            if (
-                existing is not None
-                and existing.status == "completed"
-                and existing.input_hash == input_hash
-                and existing.relation_count == _owned_relation_count(session, article_id)
-            ):
-                return existing
+        # result only after revalidating the current input and every excerpt boundary.
+        try:
+            with session_factory() as session:
+                current_article = session.scalar(
+                    select(Article).where(Article.id == article_id).with_for_update()
+                )
+                existing = session.scalar(
+                    select(ArticleAnalysis)
+                    .where(ArticleAnalysis.article_id == article_id)
+                    .with_for_update()
+                )
+                current_hash = None
+                if current_article is not None and current_article.status == "extracted":
+                    if external_provider:
+                        _require_external_ai_clearance(current_article)
+                    current_hash = _input_hash(current_article, provider)
+                if (
+                    current_hash == input_hash
+                    and existing is not None
+                    and existing.status == "completed"
+                    and existing.input_hash == input_hash
+                    and existing.relation_count == _owned_relation_count(session, article_id)
+                    and _stored_excerpt_output_is_valid(session, current_article, existing)
+                ):
+                    return existing
+        except (AiAnalysisError, SQLAlchemyError):
+            # A failed revalidation is a conflict, never a reason to trust stored data.
+            pass
         raise AiAnalysisError("AnalysisConflict") from exc
     except SQLAlchemyError as exc:
         raise AiAnalysisError("AnalysisPersistenceFailed") from exc
@@ -585,6 +680,7 @@ def analyze_articles(
                     or analysis.status != "completed"
                     or analysis.input_hash != expected_hash
                     or analysis.relation_count != _owned_relation_count(session, article.id)
+                    or not _stored_excerpt_output_is_valid(session, article, analysis)
                 ):
                     article_ids.append(article.id)
                     if limit is not None and len(article_ids) >= limit:
