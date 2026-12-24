@@ -1492,9 +1492,9 @@ def test_postgres_integrity_error_fallback_revalidates_30_a_b_races(
             # Reuse the same isolated article: the audit event is immutable, while
             # the derived analysis row is rebuildable and may be removed per round.
             with factory() as session:
-                rels = delete(ArticleRelation).where(ArticleRelation.source_article_id == article.id)
+                rel = delete(ArticleRelation).where(ArticleRelation.source_article_id == article.id)
                 analyses = delete(ArticleAnalysis).where(ArticleAnalysis.article_id == article.id)
-                session.execute(rels)
+                session.execute(rel)
                 session.execute(analyses)
                 session.commit()
 
@@ -1528,9 +1528,9 @@ def test_postgres_integrity_error_fallback_revalidates_30_a_b_races(
     finally:
         monkeypatch.setattr(Session, "flush", original_flush)
         with factory() as session:
-            rels = delete(ArticleRelation).where(ArticleRelation.source_article_id == article.id)
+            rel = delete(ArticleRelation).where(ArticleRelation.source_article_id == article.id)
             analyses = delete(ArticleAnalysis).where(ArticleAnalysis.article_id == article.id)
-            session.execute(rels)
+            session.execute(rel)
             session.execute(analyses)
             session.commit()
         engine.dispose()
