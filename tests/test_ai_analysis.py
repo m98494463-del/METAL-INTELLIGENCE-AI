@@ -1429,7 +1429,39 @@ def test_postgres_integrity_error_fallback_revalidates_30_a_b_races(
     )
     factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     original_flush = Session.flush
-    current_article_id = None
+    original = "PRIVATE. APPROVED_PASSAGE Copper demand. PRIVATE."
+    excerpt = "APPROVED_PASSAGE Copper demand"
+    subject = f"postgres-excerpt-race-{uuid4().hex}"
+    article = _add_article(
+        factory,
+        f"https://news.example/postgres-integrity-race/{uuid4()}",
+        "PostgreSQL integrity race",
+        original,
+    )
+
+    # This fixture writes immutable reviewer/audit events. Keep its source
+    # disabled and retain those append-only audit rows in the disposable CI DB.
+    with factory() as session:
+        source = session.get(Source, article.source_id)
+        assert source is not None
+        source.enabled = False
+        session.commit()
+
+    _approve_excerpt_for_test(
+        factory,
+        monkeypatch,
+        article,
+        original,
+        excerpt,
+        subject,
+    )
+    provider = MockAiProvider()
+    with factory() as session:
+        approved_article = session.get(Article, article.id)
+        assert approved_article is not None
+        current_hash = _input_hash(approved_article, provider)
+
+    current_article_id = article.id
     current_winner = None
     injected = False
 
@@ -1456,83 +1488,57 @@ def test_postgres_integrity_error_fallback_revalidates_30_a_b_races(
         return original_flush(session, *args, **kwargs)
 
     monkeypatch.setattr(Session, "flush", force_concurrent_winner)
-    provider = MockAiProvider()
     try:
         for _iteration in range(30):
-            subject = f"postgres-excerpt-race-{uuid4().hex}"
-            original = "PRIVATE. APPROVED_PASSAGE Copper demand. PRIVATE."
-            article = _add_article(
-                factory,
-                f"https://news.example/postgres-integrity-race/{uuid4()}",
-                "PostgreSQL integrity race",
-                original,
+            # Reuse the same isolated article: the audit event is immutable, while
+            # the derived analysis row is rebuildable and may be removed per round.
+            with factory() as session:
+                session.execute(
+                    delete(ArticleRelation).where(
+                        ArticleRelation.source_article_id == article.id
+                    )
+                )
+                session.execute(
+                    delete(ArticleAnalysis).where(ArticleAnalysis.article_id == article.id)
+                )
+                session.commit()
+
+            current_winner = ArticleAnalysis(
+                article_id=article.id,
+                provider=provider.name,
+                model=provider.model,
+                input_hash=(current_hash if hash_mode == "current" else "0" * 64),
+                relation_count=stored_relation_count,
+                status="completed",
+                summary=stored_summary,
+                translated_title=None,
+                translated_text=excerpt,
+                extracted_data={},
             )
-            try:
-                excerpt = "APPROVED_PASSAGE Copper demand"
-                _approve_excerpt_for_test(
-                    factory,
-                    monkeypatch,
-                    article,
-                    original,
-                    excerpt,
-                    subject,
-                )
+            injected = False
+
+            if should_return:
+                result = analyze_article(factory, article.id, provider)
+                assert result.summary == stored_summary
+            else:
+                with pytest.raises(AiAnalysisError) as error:
+                    analyze_article(factory, article.id, provider)
+                assert error.value.error_type == "AnalysisConflict"
                 with factory() as session:
-                    approved_article = session.get(Article, article.id)
-                    current_hash = _input_hash(approved_article, provider)
+                    persisted = session.get(ArticleAnalysis, article.id)
+                    assert persisted is not None
+                    assert persisted.summary == stored_summary
 
-                current_article_id = article.id
-                current_winner = ArticleAnalysis(
-                    article_id=article.id,
-                    provider=provider.name,
-                    model=provider.model,
-                    input_hash=(current_hash if hash_mode == "current" else "0" * 64),
-                    relation_count=stored_relation_count,
-                    status="completed",
-                    summary=stored_summary,
-                    translated_title=None,
-                    translated_text=excerpt,
-                    extracted_data={},
-                )
-                injected = False
-
-                if should_return:
-                    result = analyze_article(factory, article.id, provider)
-                    assert result.summary == stored_summary
-                else:
-                    with pytest.raises(AiAnalysisError) as error:
-                        analyze_article(factory, article.id, provider)
-                    assert error.value.error_type == "AnalysisConflict"
-                    with factory() as session:
-                        persisted = session.get(ArticleAnalysis, article.id)
-                        assert persisted is not None
-                        assert persisted.summary == stored_summary
-
-                assert injected is True
-            finally:
-                with factory() as session:
-                    session.execute(
-                        delete(ArticleRelation).where(
-                            ArticleRelation.source_article_id == article.id
-                        )
-                    )
-                    session.execute(
-                        delete(ArticleAnalysis).where(ArticleAnalysis.article_id == article.id)
-                    )
-                    session.execute(
-                        delete(ArticleExcerptApprovalEvent).where(
-                            ArticleExcerptApprovalEvent.article_id == article.id
-                        )
-                    )
-                    session.execute(
-                        delete(ArticleReviewEvent).where(
-                            ArticleReviewEvent.article_id == article.id
-                        )
-                    )
-                    session.execute(delete(Article).where(Article.id == article.id))
-                    session.execute(delete(Source).where(Source.id == article.source_id))
-                    session.execute(delete(Reviewer).where(Reviewer.subject == subject))
-                    session.commit()
+            assert injected is True
     finally:
         monkeypatch.setattr(Session, "flush", original_flush)
+        with factory() as session:
+            session.execute(
+                delete(ArticleRelation).where(ArticleRelation.source_article_id == article.id)
+            )
+            session.execute(
+                delete(ArticleAnalysis).where(ArticleAnalysis.article_id == article.id)
+            )
+            session.commit()
         engine.dispose()
+
