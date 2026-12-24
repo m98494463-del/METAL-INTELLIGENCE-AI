@@ -29,7 +29,6 @@ from metal_intelligence.models import (
     ArticleAnalysis,
     ArticleExcerptApprovalEvent,
     ArticleRelation,
-    ArticleReviewEvent,
     Reviewer,
     Source,
 )
