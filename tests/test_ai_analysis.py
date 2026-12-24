@@ -1594,7 +1594,7 @@ def test_postgres_batch_reselect_order_negative_control_vs_fixed_created_at_30_r
                 )
             )
             session.execute(
-delete(ArticleAnalysis).where(ArticleAnalysis.article_id.in_((first.id, second.id)))
+                delete(ArticleAnalysis).where(ArticleAnalysis.article_id.in_((first.id, second.id)))
             )
             session.commit()
 
@@ -1613,7 +1613,7 @@ delete(ArticleAnalysis).where(ArticleAnalysis.article_id.in_((first.id, second.i
             analyze_article(factory, first.id, provider)
             with factory() as session:
                 session.execute(
-delete(ArticleRelation).where(ArticleRelation.source_article_id == first.id)
+                    delete(ArticleRelation).where(ArticleRelation.source_article_id == first.id)
                 )
                 session.commit()
 
@@ -1637,7 +1637,7 @@ delete(ArticleRelation).where(ArticleRelation.source_article_id == first.id)
             analyze_article(factory, first.id, provider)
             with factory() as session:
                 session.execute(
-delete(ArticleRelation).where(ArticleRelation.source_article_id == first.id)
+                    delete(ArticleRelation).where(ArticleRelation.source_article_id == first.id)
                 )
                 session.commit()
 
