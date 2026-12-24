@@ -1543,6 +1543,7 @@ def test_postgres_integrity_error_fallback_revalidates_30_a_b_races(
             session.commit()
         engine.dispose()
 
+
 @pytest.mark.skipif(
     not os.getenv("TEST_DATABASE_URL"),
     reason="TEST_DATABASE_URL is required for PostgreSQL A/B ordering tests",
@@ -1593,9 +1594,7 @@ def test_postgres_batch_reselect_order_negative_control_vs_fixed_created_at_30_r
                 )
             )
             session.execute(
-                delete(ArticleAnalysis).where(
-                    ArticleAnalysis.article_id.in_((first.id, second.id))
-                )
+delete(ArticleAnalysis).where(ArticleAnalysis.article_id.in_((first.id, second.id)))
             )
             session.commit()
 
@@ -1614,9 +1613,7 @@ def test_postgres_batch_reselect_order_negative_control_vs_fixed_created_at_30_r
             analyze_article(factory, first.id, provider)
             with factory() as session:
                 session.execute(
-                    delete(ArticleRelation).where(
-                        ArticleRelation.source_article_id == first.id
-                    )
+delete(ArticleRelation).where(ArticleRelation.source_article_id == first.id)
                 )
                 session.commit()
 
@@ -1632,21 +1629,15 @@ def test_postgres_batch_reselect_order_negative_control_vs_fixed_created_at_30_r
             # intended stale article first, so batch reselects first every time.
             clear_derived_rows()
             with factory() as session:
-                session.get(Article, first.id).created_at = datetime(
-                    1969, 12, 31, tzinfo=UTC
-                )
-                session.get(Article, second.id).created_at = datetime(
-                    1970, 1, 1, tzinfo=UTC
-                )
+                session.get(Article, first.id).created_at = datetime(1969, 12, 31, tzinfo=UTC)
+                session.get(Article, second.id).created_at = datetime(1970, 1, 1, tzinfo=UTC)
                 session.commit()
 
             provider.relation_target = second.id
             analyze_article(factory, first.id, provider)
             with factory() as session:
                 session.execute(
-                    delete(ArticleRelation).where(
-                        ArticleRelation.source_article_id == first.id
-                    )
+delete(ArticleRelation).where(ArticleRelation.source_article_id == first.id)
                 )
                 session.commit()
 
@@ -1666,4 +1657,3 @@ def test_postgres_batch_reselect_order_negative_control_vs_fixed_created_at_30_r
             )
             session.commit()
         engine.dispose()
-
