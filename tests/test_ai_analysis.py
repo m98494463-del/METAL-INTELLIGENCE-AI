@@ -1458,7 +1458,7 @@ def test_postgres_integrity_error_fallback_revalidates_30_a_b_races(
     monkeypatch.setattr(Session, "flush", force_concurrent_winner)
     provider = MockAiProvider()
     try:
-        for iteration in range(30):
+        for _iteration in range(30):
             subject = f"postgres-excerpt-race-{uuid4().hex}"
             original = "PRIVATE. APPROVED_PASSAGE Copper demand. PRIVATE."
             article = _add_article(
