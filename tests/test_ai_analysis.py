@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -28,6 +29,7 @@ from metal_intelligence.models import (
     ArticleAnalysis,
     ArticleExcerptApprovalEvent,
     ArticleRelation,
+    ArticleReviewEvent,
     Reviewer,
     Source,
 )
@@ -1393,4 +1395,146 @@ def test_excerpt_matching_requires_exact_case_sensitive_contiguous_verbatim():
     assert not _is_approved_excerpt_text("copper demand", excerpt)
     assert not _is_approved_excerpt_text("COPPER demand increased", excerpt)
     assert not _is_approved_excerpt_text("COPPER supply", excerpt)
+
+
+@pytest.mark.skipif(
+    not os.getenv("TEST_DATABASE_URL"),
+    reason="TEST_DATABASE_URL is required for PostgreSQL excerpt-race tests",
+)
+@pytest.mark.parametrize(
+    ("stored_summary", "hash_mode", "stored_relation_count", "should_return"),
+    [
+        ("APPROVED_PASSAGE Copper demand", "current", 0, True),
+        ("approved_passage Copper demand", "current", 0, False),
+        ("APPROVED_PASSAGE Copper demand", "stale", 0, False),
+        ("APPROVED_PASSAGE Copper demand", "current", 1, False),
+    ],
+)
+def test_postgres_integrity_error_fallback_revalidates_30_a_b_races(
+    monkeypatch,
+    stored_summary,
+    hash_mode,
+    stored_relation_count,
+    should_return,
+):
+    """Run 30 real PostgreSQL PK-conflict races for each valid/negative-control case."""
+    from sqlalchemy.orm import Session
+
+    engine = create_engine(
+        os.environ["TEST_DATABASE_URL"],
+        pool_pre_ping=True,
+        pool_size=4,
+        max_overflow=4,
+    )
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    original_flush = Session.flush
+    current_article_id = None
+    current_winner = None
+    injected = False
+
+    def force_concurrent_winner(session, *args, **kwargs):
+        nonlocal injected
+        pending = next(
+            (
+                item
+                for item in session.new
+                if isinstance(item, ArticleAnalysis) and item.article_id == current_article_id
+            ),
+            None,
+        )
+        if not injected and pending is not None:
+            injected = True
+            # Release the losing transaction and its row lock, then commit a winner
+            # from a second Session. Re-flushing the loser triggers a real PK conflict.
+            session.rollback()
+            assert current_winner is not None
+            with factory() as concurrent_session:
+                concurrent_session.add(current_winner)
+                concurrent_session.commit()
+            session.add(pending)
+        return original_flush(session, *args, **kwargs)
+
+    monkeypatch.setattr(Session, "flush", force_concurrent_winner)
+    provider = MockAiProvider()
+    try:
+        for iteration in range(30):
+            subject = f"postgres-excerpt-race-{uuid4().hex}"
+            original = "PRIVATE. APPROVED_PASSAGE Copper demand. PRIVATE."
+            article = _add_article(
+                factory,
+                f"https://news.example/postgres-integrity-race/{uuid4()}",
+                "PostgreSQL integrity race",
+                original,
+            )
+            try:
+                excerpt = "APPROVED_PASSAGE Copper demand"
+                _approve_excerpt_for_test(
+                    factory,
+                    monkeypatch,
+                    article,
+                    original,
+                    excerpt,
+                    subject,
+                )
+                with factory() as session:
+                    approved_article = session.get(Article, article.id)
+                    current_hash = _input_hash(approved_article, provider)
+
+                current_article_id = article.id
+                current_winner = ArticleAnalysis(
+                    article_id=article.id,
+                    provider=provider.name,
+                    model=provider.model,
+                    input_hash=(
+                        current_hash if hash_mode == "current" else "0" * 64
+                    ),
+                    relation_count=stored_relation_count,
+                    status="completed",
+                    summary=stored_summary,
+                    translated_title=None,
+                    translated_text=excerpt,
+                    extracted_data={},
+                )
+                injected = False
+
+                if should_return:
+                    result = analyze_article(factory, article.id, provider)
+                    assert result.summary == stored_summary
+                else:
+                    with pytest.raises(AiAnalysisError) as error:
+                        analyze_article(factory, article.id, provider)
+                    assert error.value.error_type == "AnalysisConflict"
+                    with factory() as session:
+                        persisted = session.get(ArticleAnalysis, article.id)
+                        assert persisted is not None
+                        assert persisted.summary == stored_summary
+
+                assert injected is True
+            finally:
+                with factory() as session:
+                    session.execute(
+                        delete(ArticleRelation).where(
+                            ArticleRelation.source_article_id == article.id
+                        )
+                    )
+                    session.execute(
+                        delete(ArticleAnalysis).where(ArticleAnalysis.article_id == article.id)
+                    )
+                    session.execute(
+                        delete(ArticleExcerptApprovalEvent).where(
+                            ArticleExcerptApprovalEvent.article_id == article.id
+                        )
+                    )
+                    session.execute(
+                        delete(ArticleReviewEvent).where(
+                            ArticleReviewEvent.article_id == article.id
+                        )
+                    )
+                    session.execute(delete(Article).where(Article.id == article.id))
+                    session.execute(delete(Source).where(Source.id == article.source_id))
+                    session.execute(delete(Reviewer).where(Reviewer.subject == subject))
+                    session.commit()
+    finally:
+        monkeypatch.setattr(Session, "flush", original_flush)
+        engine.dispose()
 
