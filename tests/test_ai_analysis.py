@@ -1281,6 +1281,7 @@ def test_sequential_analysis_calls_consume_one_concurrency_slot():
     finally:
         engine.dispose()
 
+
 @pytest.mark.parametrize(
     ("stored_summary", "hash_mode", "stored_relation_count", "should_return"),
     [
@@ -1537,4 +1538,3 @@ def test_postgres_integrity_error_fallback_revalidates_30_a_b_races(
     finally:
         monkeypatch.setattr(Session, "flush", original_flush)
         engine.dispose()
-
