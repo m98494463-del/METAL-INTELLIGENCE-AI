@@ -1104,6 +1104,10 @@ def test_excerpt_output_policy_version_invalidates_only_excerpt_hashes(monkeypat
         "metal_intelligence.services.ai_analysis._authorized_article_text",
         lambda article: "approved" if article.legal_basis == "excerpt_only" else "full",
     )
+    monkeypatch.setattr(
+        "metal_intelligence.services.ai_analysis._EXCERPT_OUTPUT_POLICY_VERSION",
+        "verbatim-v1",
+    )
     provider = MockAiProvider()
     excerpt_hash = _input_hash(excerpt_article, provider)
     full_hash = _input_hash(full_article, provider)
