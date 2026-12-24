@@ -39,7 +39,7 @@ from metal_intelligence.services.ai_budget import (
 )
 
 _PROMPT_VERSION = "article-analysis-v2"
-_EXCERPT_OUTPUT_POLICY_VERSION = "verbatim-v1"
+_EXCERPT_OUTPUT_POLICY_VERSION = "verbatim-v2"
 _MAX_ARTICLE_ANALYSIS_CHARS = 32_000
 _MAX_CANDIDATES = 15
 _MAX_CANDIDATE_POOL = 100
@@ -327,18 +327,13 @@ def _canonical_pair(left: UUID, right: UUID) -> tuple[UUID, UUID]:
     return (left, right) if str(left) <= str(right) else (right, left)
 
 
-def _normalized_excerpt_text(value: str) -> str:
-    return " ".join(value.split()).casefold()
-
-
 def _is_approved_excerpt_text(value: str | None, excerpt: str) -> bool:
-    """Accept only empty values or verbatim text from the approved excerpt."""
+    """Accept only empty values or exact, contiguous, case-sensitive excerpt spans."""
     if value is None:
         return True
     if not isinstance(value, str):
         return False
-    normalized = _normalized_excerpt_text(value)
-    return not normalized or normalized in _normalized_excerpt_text(excerpt)
+    return value == "" or value in excerpt
 
 
 def _validate_excerpt_derived_output(result: AiAnalysisResult, excerpt: str) -> None:
@@ -612,16 +607,36 @@ def analyze_article(
         raise
     except IntegrityError as exc:
         # A concurrent analyzer may have won the same article row. Return its
-        # result only when it represents the exact same article/provider input.
-        with session_factory() as session:
-            existing = session.get(ArticleAnalysis, article_id)
-            if (
-                existing is not None
-                and existing.status == "completed"
-                and existing.input_hash == input_hash
-                and existing.relation_count == _owned_relation_count(session, article_id)
-            ):
-                return existing
+        # result only after revalidating the current input and every excerpt boundary.
+        try:
+            with session_factory() as session:
+                current_article = session.scalar(
+                    select(Article)
+                    .where(Article.id == article_id)
+                    .with_for_update()
+                )
+                existing = session.scalar(
+                    select(ArticleAnalysis)
+                    .where(ArticleAnalysis.article_id == article_id)
+                    .with_for_update()
+                )
+                current_hash = None
+                if current_article is not None and current_article.status == "extracted":
+                    if external_provider:
+                        _require_external_ai_clearance(current_article)
+                    current_hash = _input_hash(current_article, provider)
+                if (
+                    current_hash == input_hash
+                    and existing is not None
+                    and existing.status == "completed"
+                    and existing.input_hash == input_hash
+                    and existing.relation_count == _owned_relation_count(session, article_id)
+                    and _stored_excerpt_output_is_valid(session, current_article, existing)
+                ):
+                    return existing
+        except (AiAnalysisError, SQLAlchemyError):
+            # A failed revalidation is a conflict, never a reason to trust stored data.
+            pass
         raise AiAnalysisError("AnalysisConflict") from exc
     except SQLAlchemyError as exc:
         raise AiAnalysisError("AnalysisPersistenceFailed") from exc
