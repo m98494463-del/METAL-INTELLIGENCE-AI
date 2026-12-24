@@ -611,9 +611,7 @@ def analyze_article(
         try:
             with session_factory() as session:
                 current_article = session.scalar(
-                    select(Article)
-                    .where(Article.id == article_id)
-                    .with_for_update()
+                    select(Article).where(Article.id == article_id).with_for_update()
                 )
                 existing = session.scalar(
                     select(ArticleAnalysis)
