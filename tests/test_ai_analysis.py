@@ -1274,3 +1274,119 @@ def test_sequential_analysis_calls_consume_one_concurrency_slot():
             )
     finally:
         engine.dispose()
+
+@pytest.mark.parametrize(
+    ("stored_summary", "hash_mode", "stored_relation_count", "should_return"),
+    [
+        ("APPROVED_PASSAGE Copper demand", "current", 0, True),
+        ("approved_passage Copper demand", "current", 0, False),
+        ("APPROVED_PASSAGE Copper demand", "stale", 0, False),
+        ("APPROVED_PASSAGE Copper demand", "current", 1, False),
+    ],
+)
+def test_integrity_error_fallback_revalidates_concurrent_excerpt_analysis(
+    monkeypatch,
+    tmp_path,
+    stored_summary,
+    hash_mode,
+    stored_relation_count,
+    should_return,
+):
+    """Return a concurrent winner only when hash, count, and excerpt policy pass."""
+    from sqlalchemy.orm import Session
+
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'integrity-race.sqlite'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    injected = False
+    original_flush = Session.flush
+    try:
+        original = "PRIVATE. APPROVED_PASSAGE Copper demand. PRIVATE."
+        article = _add_article(
+            factory,
+            "https://news.example/integrity-race",
+            "Integrity race",
+            original,
+        )
+        excerpt = "APPROVED_PASSAGE Copper demand"
+        _approve_excerpt_for_test(
+            factory,
+            monkeypatch,
+            article,
+            original,
+            excerpt,
+            "integrity-race-reviewer",
+        )
+        provider = MockAiProvider()
+        with factory() as session:
+            approved_article = session.get(Article, article.id)
+            current_hash = _input_hash(approved_article, provider)
+
+        winner = ArticleAnalysis(
+            article_id=article.id,
+            provider=provider.name,
+            model=provider.model,
+            input_hash=current_hash if hash_mode == "current" else "0" * 64,
+            relation_count=stored_relation_count,
+            status="completed",
+            summary=stored_summary,
+            translated_title=None,
+            translated_text=excerpt,
+            extracted_data={},
+        )
+
+        def force_concurrent_winner(session, *args, **kwargs):
+            nonlocal injected
+            pending = next(
+                (
+                    item
+                    for item in session.new
+                    if isinstance(item, ArticleAnalysis) and item.article_id == article.id
+                ),
+                None,
+            )
+            if not injected and pending is not None:
+                injected = True
+                # Release the losing transaction's SQLite write lock, then commit
+                # a competing winner from another Session. Re-adding the losing
+                # object makes the subsequent flush hit the real primary-key
+                # constraint, rather than fabricating an IntegrityError.
+                session.rollback()
+                with factory() as concurrent_session:
+                    concurrent_session.add(winner)
+                    concurrent_session.commit()
+                session.add(pending)
+            return original_flush(session, *args, **kwargs)
+
+        monkeypatch.setattr(Session, "flush", force_concurrent_winner)
+
+        if should_return:
+            result = analyze_article(factory, article.id, provider)
+            assert result.summary == stored_summary
+        else:
+            with pytest.raises(AiAnalysisError) as error:
+                analyze_article(factory, article.id, provider)
+            assert error.value.error_type == "AnalysisConflict"
+            with factory() as session:
+                persisted = session.get(ArticleAnalysis, article.id)
+                assert persisted is not None
+                assert persisted.summary == stored_summary
+
+        assert injected is True
+    finally:
+        monkeypatch.setattr(Session, "flush", original_flush)
+        engine.dispose()
+
+
+def test_excerpt_matching_requires_exact_case_sensitive_contiguous_verbatim():
+    from metal_intelligence.services.ai_analysis import _is_approved_excerpt_text
+
+    excerpt = "COPPER demand  increased; supply recovered."
+    assert _is_approved_excerpt_text(None, excerpt)
+    assert _is_approved_excerpt_text("", excerpt)
+    assert _is_approved_excerpt_text("COPPER demand", excerpt)
+    assert _is_approved_excerpt_text("demand  increased", excerpt)
+    assert not _is_approved_excerpt_text("copper demand", excerpt)
+    assert not _is_approved_excerpt_text("COPPER demand increased", excerpt)
+    assert not _is_approved_excerpt_text("COPPER supply", excerpt)
+
