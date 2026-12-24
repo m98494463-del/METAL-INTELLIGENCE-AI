@@ -1486,9 +1486,7 @@ def test_postgres_integrity_error_fallback_revalidates_30_a_b_races(
                     article_id=article.id,
                     provider=provider.name,
                     model=provider.model,
-                    input_hash=(
-                        current_hash if hash_mode == "current" else "0" * 64
-                    ),
+                    input_hash=(current_hash if hash_mode == "current" else "0" * 64),
                     relation_count=stored_relation_count,
                     status="completed",
                     summary=stored_summary,
