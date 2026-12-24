@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 from datetime import UTC, datetime
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from oidc_test_helpers import verified_reviewer_identity
@@ -76,7 +76,13 @@ def _budget_policy(**overrides):
 
 
 def _add_article(
-    factory, url: str, title: str, text: str, *, created_at: datetime | None = None
+    factory,
+    url: str,
+    title: str,
+    text: str,
+    *,
+    created_at: datetime | None = None,
+    article_id: UUID | None = None,
 ) -> Article:
     with factory() as session:
         source = Source(name=title, url=f"{url}/source")
@@ -90,6 +96,8 @@ def _add_article(
             extracted_text=text,
             status="extracted",
         )
+        if article_id is not None:
+            article.id = article_id
         if created_at is not None:
             article.created_at = created_at
         session.add(article)
@@ -1532,5 +1540,120 @@ def test_postgres_integrity_error_fallback_revalidates_30_a_b_races(
             analyses = delete(ArticleAnalysis).where(ArticleAnalysis.article_id == article.id)
             session.execute(rel)
             session.execute(analyses)
+            session.commit()
+        engine.dispose()
+
+
+@pytest.mark.skipif(
+    not os.getenv("TEST_DATABASE_URL"),
+    reason="TEST_DATABASE_URL is required for PostgreSQL A/B ordering tests",
+)
+def test_postgres_batch_reselect_order_negative_control_vs_fixed_created_at_30_runs():
+    """Compare equal-timestamp UUID ordering with explicit chronological ordering 30 times."""
+    engine = create_engine(
+        os.environ["TEST_DATABASE_URL"],
+        pool_pre_ping=True,
+        pool_size=4,
+        max_overflow=4,
+    )
+    factory = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    first_id = UUID(int=(1 << 127) + 1)
+    second_id = UUID(int=1)
+    url_prefix = f"https://news.example/postgres-order-ab/{uuid4()}"
+    first = _add_article(
+        factory,
+        f"{url_prefix}/first",
+        "PostgreSQL batch order first",
+        "Copper demand increased in markets.",
+        article_id=first_id,
+    )
+    second = _add_article(
+        factory,
+        f"{url_prefix}/second",
+        "PostgreSQL batch order second",
+        "Copper production recovered in markets.",
+        article_id=second_id,
+    )
+    provider = _CountingProvider(relation_target=second.id)
+
+    # These are isolated analysis fixtures, not ingestion sources for worker tests.
+    with factory() as session:
+        first_source = session.get(Source, first.source_id)
+        second_source = session.get(Source, second.source_id)
+        assert first_source is not None
+        assert second_source is not None
+        first_source.enabled = False
+        second_source.enabled = False
+        session.commit()
+
+    def clear_derived_rows() -> None:
+        with factory() as session:
+            session.execute(
+                delete(ArticleRelation).where(
+                    ArticleRelation.source_article_id.in_((first.id, second.id))
+                )
+            )
+            session.execute(
+                delete(ArticleAnalysis).where(ArticleAnalysis.article_id.in_((first.id, second.id)))
+            )
+            session.commit()
+
+    try:
+        for _iteration in range(30):
+            # A: negative control. Equal timestamps force the UUID tie-breaker;
+            # second_id is deliberately smaller, so the batch selects second.
+            clear_derived_rows()
+            equal_time = datetime(1970, 1, 1, tzinfo=UTC)
+            with factory() as session:
+                session.get(Article, first.id).created_at = equal_time
+                session.get(Article, second.id).created_at = equal_time
+                session.commit()
+
+            provider.relation_target = second.id
+            analyze_article(factory, first.id, provider)
+            with factory() as session:
+                session.execute(
+                    delete(ArticleRelation).where(ArticleRelation.source_article_id == first.id)
+                )
+                session.commit()
+
+            provider.relation_target = None
+            provider.last_article = None
+            negative_control = analyze_articles(factory, provider, limit=1)
+            assert negative_control.analyzed == 1
+            assert negative_control.failed == 0
+            assert provider.last_article is not None
+            assert provider.last_article.article_id == second.id
+
+            # B: treatment. Explicit timestamps override UUID order and make the
+            # intended stale article first, so batch reselects first every time.
+            clear_derived_rows()
+            with factory() as session:
+                session.get(Article, first.id).created_at = datetime(1969, 12, 31, tzinfo=UTC)
+                session.get(Article, second.id).created_at = datetime(1970, 1, 1, tzinfo=UTC)
+                session.commit()
+
+            provider.relation_target = second.id
+            analyze_article(factory, first.id, provider)
+            with factory() as session:
+                session.execute(
+                    delete(ArticleRelation).where(ArticleRelation.source_article_id == first.id)
+                )
+                session.commit()
+
+            provider.relation_target = None
+            provider.last_article = None
+            treatment = analyze_articles(factory, provider, limit=1)
+            assert treatment.analyzed == 1
+            assert treatment.failed == 0
+            assert provider.last_article is not None
+            assert provider.last_article.article_id == first.id
+    finally:
+        clear_derived_rows()
+        with factory() as session:
+            session.execute(delete(Article).where(Article.id.in_((first.id, second.id))))
+            session.execute(
+                delete(Source).where(Source.id.in_((first.source_id, second.source_id)))
+            )
             session.commit()
         engine.dispose()
