@@ -86,6 +86,17 @@ jobs:
           docker compose --env-file .env.production -f docker-compose.production.yml config --quiet
           sh -n scripts/run-worker-loop.sh
           sh -n scripts/run-ai-analysis-loop.sh
+          docker compose --profile ai --env-file .env.production -f docker-compose.production.yml config --quiet
+      - name: تأیید توقف ایمن AI در حالت mock
+        run: |
+          set +e
+          docker compose --profile ai --env-file .env.production -f docker-compose.production.yml run --rm --no-deps ai-analyzer
+          status=$?
+          set -e
+          if [ "$status" -ne 78 ]; then
+            echo "AI analyzer must fail closed with exit 78 when the provider is mock; got $status"
+            exit 1
+          fi
       - name: ساخت image و آزمون entrypoint نهایی
         run: |
           docker compose --env-file .env.production -f docker-compose.production.yml build migrate worker
