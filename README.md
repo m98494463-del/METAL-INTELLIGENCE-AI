@@ -4,6 +4,8 @@
 
 راهنمای استقرار عملیاتی و معیارهای Go/No-Go: [docs/production-runbook-fa.md](docs/production-runbook-fa.md).
 
+استقرار self-hosted با Docker Compose: [docs/container-deployment-fa.md](docs/container-deployment-fa.md).
+
 ## وضعیت فعلی
 
 - مرحلهٔ ۲: دریافت امن HTTP(S)، محدودسازی منابع و دفاع چندلایه در برابر SSRF.
@@ -134,7 +136,7 @@ uv run --locked python -m metal_intelligence ai-analyze --article-id <uuid>
 uv run --locked python -m metal_intelligence ai-analyze --limit 20
 ~~~
 
-تنظیمات پیش‌فرض `METAL_AI_AI_PROVIDER=mock` و `METAL_AI_AI_MODEL=mock-v1` است. برای استفاده از API خارجی، بخش «اتصال به API سازگار با OpenAI» و کنترل‌های سخت‌گیرانهٔ حقوقی/بودجه را دنبال کنید. batch فقط مقاله‌های بدون تحلیل یا دارای hash قدیمی را انتخاب می‌کند و `--limit` بعد از این فیلتر اعمال می‌شود؛ مقاله‌های دارای تحلیل موفق سهمیه را مصرف نمی‌کنند. تحلیل derived-data وضعیت بازبینی، Audit یا عملیات WordPress را تغییر نمی‌دهد و ایجاد Draft یا انتشار عمومی خودکار را فعال نمی‌کند. تنظیمات و safeguards مربوط به Provider خارجی در بخش «اتصال به API سازگار با OpenAI» آمده است؛ رزرو تراکنشی PostgreSQL، کنترل نرخ و هم‌زمانی، سقف هزینهٔ هر run و سقف rolling در لایهٔ برنامه اعمال می‌شوند. Migration `20261220_0006` فرزند `20261219_0005` است؛ migrationهای سخت‌سازی حقوق/گزیده و ledger بودجه به‌ترتیب تا `20261220_0009` ادامه دارند.
+تنظیمات پیش‌فرض `METAL_AI_AI_PROVIDER=mock` و `METAL_AI_AI_MODEL=mock-v1` است. برای استفاده از API خارجی، بخش «اتصال به API سازگار با OpenAI» و کنترل‌های سخت‌گیرانهٔ حقوقی/بودجه را دنبال کنید. batch فقط مقاله‌های بدون تحلیل یا دارای hash قدیمی را انتخاب می‌کند و `--limit` بعد از این فیلتر اعمال می‌شود؛ مقاله‌های دارای تحلیل موفق سهمیه را مصرف نمی‌کنند. تحلیل derived-data وضعیت بازبینی، Audit یا عملیات WordPress را تغییر نمی‌دهد و ایجاد Draft یا انتشار عمومی خودکار را فعال نمی‌کند. برای اجرای زمان‌بندی‌شدهٔ تحلیل مقاله‌های دارای مجوز، سرویس اختیاری `ai-analyzer` در Docker Compose با `--profile ai` ارائه شده است؛ این سرویس در حالت mock یا بدون API key، قیمت و سقف هزینه شروع نمی‌شود و تنها پس از تأیید انسانی، مقالات واجد شرایط را به Provider خارجی می‌فرستد. تنظیمات و safeguards مربوط به Provider خارجی در بخش «اتصال به API سازگار با OpenAI» آمده است؛ رزرو تراکنشی PostgreSQL، کنترل نرخ و هم‌زمانی، سقف هزینهٔ هر run و سقف rolling در لایهٔ برنامه اعمال می‌شوند. Migration `20261220_0006` فرزند `20261219_0005` است؛ migrationهای سخت‌سازی حقوق/گزیده و ledger بودجه به‌ترتیب تا `20261220_0009` ادامه دارند.
 
 ## مرحلهٔ ۴: بازبینی انسانی و WordPress Draft
 

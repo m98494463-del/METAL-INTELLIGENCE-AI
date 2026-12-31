@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   test:
-    needs: acceptance
+    needs: [acceptance, container]
     if: always()
     runs-on: ubuntu-latest
     services:
@@ -36,9 +36,14 @@ jobs:
       - name: الزام موفقیت آزمون پذیرش WordPress/MySQL
         env:
           ACCEPTANCE_RESULT: ${{ needs.acceptance.result }}
+          CONTAINER_RESULT: ${{ needs.container.result }}
         run: |
           if [ "$ACCEPTANCE_RESULT" != "success" ]; then
             echo "WordPress/MySQL acceptance job did not succeed: $ACCEPTANCE_RESULT"
+            exit 1
+          fi
+          if [ "$CONTAINER_RESULT" != "success" ]; then
+            echo "Production container validation did not succeed: $CONTAINER_RESULT"
             exit 1
           fi
       - name: دریافت کد
@@ -69,6 +74,54 @@ jobs:
         run: uv run --locked python -m metal_intelligence db-check
       - name: اجرای تست‌ها
         run: uv run --locked pytest -q
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - name: دریافت کد
+        uses: actions/checkout@v7
+      - name: اعتبارسنجی shell و Docker Compose
+        run: |
+          cp .env.production.example .env.production
+          cp .env.application.example .env.application
+          docker compose --env-file .env.production -f docker-compose.production.yml config --quiet
+          sh -n scripts/run-worker-loop.sh
+          sh -n scripts/run-ai-analysis-loop.sh
+          python - <<'PY'
+          from pathlib import Path
+
+          for name in ("docs/container-deployment-fa.md", "docs/production-runbook-fa.md"):
+              for line_number, line in enumerate(Path(name).read_text(encoding="utf-8").splitlines(), 1):
+                  if line.endswith("\\\\"):
+                      raise SystemExit(f"{name}:{line_number}: duplicate shell continuation")
+          PY
+          docker compose --profile ai --env-file .env.production -f docker-compose.production.yml config --quiet
+      - name: ساخت image و آزمون entrypoint نهایی
+        run: |
+          docker compose --env-file .env.production -f docker-compose.production.yml build migrate worker
+          docker run --rm metal-intelligence-ai:local --help
+      - name: تأیید توقف ایمن AI در حالت mock
+        run: |
+          set +e
+          docker compose --profile ai --env-file .env.production -f docker-compose.production.yml run --rm --no-deps ai-analyzer
+          status=$?
+          set -e
+          if [ "$status" -ne 78 ]; then
+            echo "AI analyzer must fail closed with exit 78 when the provider is mock; got $status"
+            exit 1
+          fi
+      - name: راه‌اندازی PostgreSQL تولیدی
+        run: docker compose --env-file .env.production -f docker-compose.production.yml up -d db
+      - name: اجرای Migration روی PostgreSQL کانتینری
+        run: docker compose --env-file .env.production -f docker-compose.production.yml run --rm migrate
+      - name: راه‌اندازی Worker تولیدی
+        run: docker compose --env-file .env.production -f docker-compose.production.yml up -d --no-deps worker
+      - name: بررسی اتصال Worker به PostgreSQL
+        run: docker compose --env-file .env.production -f docker-compose.production.yml exec -T worker python -m metal_intelligence db-check
+      - name: بررسی revision دیتابیس از کانتینر Worker
+        run: docker compose --env-file .env.production -f docker-compose.production.yml exec -T worker alembic current
+      - name: پاک‌سازی پشتهٔ تولید آزمایشی
+        if: always()
+        run: docker compose --env-file .env.production -f docker-compose.production.yml down --volumes --remove-orphans
   plugin-lint:
     runs-on: ubuntu-latest
     steps:

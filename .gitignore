@@ -12,6 +12,8 @@ venv/
 .env
 .env.*
 !.env.example
+!.env.production.example
+!.env.application.example
 .idea/
 .vscode/
 .DS_Store
