@@ -56,14 +56,14 @@ docker compose --env-file .env.production -f docker-compose.production.yml run -
 تمام فرمان‌های اپراتوری را در کانتینر Worker اجرا کنید:
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.production.yml exec worker \\
+docker compose --env-file .env.production -f docker-compose.production.yml exec worker \
   python -m metal_intelligence source-add --name "Mining News" --url "https://example.com/feed.xml" --kind feed
 ```
 
 فرمان تحلیل AI از ingestion جداست؛ برای زمان‌بندی آن، سرویس اختیاری `ai-analyzer` در بخش بعد را فعال کنید. این سرویس فقط با Provider خارجی و تنظیم کامل هزینه اجرا می‌شود و گیت حقوقی/بازبینی انسانی را دور نمی‌زند:
 
 ```bash
-docker compose --env-file .env.production -f docker-compose.production.yml exec worker \\
+docker compose --env-file .env.production -f docker-compose.production.yml exec worker \
   python -m metal_intelligence ai-analyze --limit 10
 ```
 
@@ -110,7 +110,7 @@ Backup سازگار با PostgreSQL:
 
 ```bash
 mkdir -p backups
-docker compose --env-file .env.production -f docker-compose.production.yml exec -T db \\
+docker compose --env-file .env.production -f docker-compose.production.yml exec -T db \
   sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > "backups/metal-intelligence-$(date -u +%Y%m%dT%H%M%SZ).sql"
 ```
 
