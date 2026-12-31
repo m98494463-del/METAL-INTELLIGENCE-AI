@@ -89,13 +89,16 @@ jobs:
         run: |
           docker compose --env-file .env.production -f docker-compose.production.yml build migrate worker
           docker run --rm metal-intelligence-ai:local --help
-      - name: اجرای PostgreSQL، Migration و Worker کانتینری
-        run: |
-          docker compose --env-file .env.production -f docker-compose.production.yml up -d db
-          docker compose --env-file .env.production -f docker-compose.production.yml run --rm --no-deps migrate
-          docker compose --env-file .env.production -f docker-compose.production.yml up -d --no-deps worker
-          docker compose --env-file .env.production -f docker-compose.production.yml exec -T worker python -m metal_intelligence db-check
-          docker compose --env-file .env.production -f docker-compose.production.yml exec -T worker alembic current
+      - name: راه‌اندازی PostgreSQL تولیدی
+        run: docker compose --env-file .env.production -f docker-compose.production.yml up -d db
+      - name: اجرای Migration روی PostgreSQL کانتینری
+        run: docker compose --env-file .env.production -f docker-compose.production.yml run --rm migrate
+      - name: راه‌اندازی Worker تولیدی
+        run: docker compose --env-file .env.production -f docker-compose.production.yml up -d --no-deps worker
+      - name: بررسی اتصال Worker به PostgreSQL
+        run: docker compose --env-file .env.production -f docker-compose.production.yml exec -T worker python -m metal_intelligence db-check
+      - name: بررسی revision دیتابیس از کانتینر Worker
+        run: docker compose --env-file .env.production -f docker-compose.production.yml exec -T worker alembic current
       - name: پاک‌سازی پشتهٔ تولید آزمایشی
         if: always()
         run: docker compose --env-file .env.production -f docker-compose.production.yml down --volumes --remove-orphans
