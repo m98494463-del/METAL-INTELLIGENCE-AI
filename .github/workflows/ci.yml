@@ -86,6 +86,14 @@ jobs:
           docker compose --env-file .env.production -f docker-compose.production.yml config --quiet
           sh -n scripts/run-worker-loop.sh
           sh -n scripts/run-ai-analysis-loop.sh
+          python - <<'PY'
+          from pathlib import Path
+
+          for name in ("docs/container-deployment-fa.md", "docs/production-runbook-fa.md"):
+              for line_number, line in enumerate(Path(name).read_text(encoding="utf-8").splitlines(), 1):
+                  if line.endswith("\\\\"):
+                      raise SystemExit(f"{name}:{line_number}: duplicate shell continuation")
+          PY
           docker compose --profile ai --env-file .env.production -f docker-compose.production.yml config --quiet
       - name: تأیید توقف ایمن AI در حالت mock
         run: |
