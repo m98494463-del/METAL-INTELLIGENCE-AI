@@ -85,10 +85,20 @@ jobs:
           cp .env.application.example .env.application
           docker compose --env-file .env.production -f docker-compose.production.yml config --quiet
           sh -n scripts/run-worker-loop.sh
-      - name: ساخت image تولید
-        run: docker build --tag metal-intelligence-ai:ci .
-      - name: آزمون entrypoint تصویر نهایی
-        run: docker run --rm metal-intelligence-ai:ci --help
+      - name: ساخت image و آزمون entrypoint نهایی
+        run: |
+          docker compose --env-file .env.production -f docker-compose.production.yml build migrate worker
+          docker run --rm metal-intelligence-ai:local --help
+      - name: اجرای PostgreSQL، Migration و Worker کانتینری
+        run: |
+          docker compose --env-file .env.production -f docker-compose.production.yml up -d db
+          docker compose --env-file .env.production -f docker-compose.production.yml run --rm --no-deps migrate
+          docker compose --env-file .env.production -f docker-compose.production.yml up -d --no-deps worker
+          docker compose --env-file .env.production -f docker-compose.production.yml exec -T worker python -m metal_intelligence db-check
+          docker compose --env-file .env.production -f docker-compose.production.yml exec -T worker alembic current
+      - name: پاک‌سازی پشتهٔ تولید آزمایشی
+        if: always()
+        run: docker compose --env-file .env.production -f docker-compose.production.yml down --volumes --remove-orphans
   plugin-lint:
     runs-on: ubuntu-latest
     steps:
