@@ -60,7 +60,7 @@ docker compose --env-file .env.production -f docker-compose.production.yml exec 
   python -m metal_intelligence source-add --name "Mining News" --url "https://example.com/feed.xml" --kind feed
 ```
 
-تحلیل AI در نسخهٔ فعلی فرمان مستقل است و ingestion Worker به‌تنهایی آن را خودکار فراخوانی نمی‌کند:
+فرمان تحلیل AI از ingestion جداست؛ برای زمان‌بندی آن، سرویس اختیاری `ai-analyzer` در بخش بعد را فعال کنید. این سرویس فقط با Provider خارجی و تنظیم کامل هزینه اجرا می‌شود و گیت حقوقی/بازبینی انسانی را دور نمی‌زند:
 
 ```bash
 docker compose --env-file .env.production -f docker-compose.production.yml exec worker \\
