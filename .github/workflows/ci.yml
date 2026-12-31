@@ -95,6 +95,10 @@ jobs:
                       raise SystemExit(f"{name}:{line_number}: duplicate shell continuation")
           PY
           docker compose --profile ai --env-file .env.production -f docker-compose.production.yml config --quiet
+      - name: ساخت image و آزمون entrypoint نهایی
+        run: |
+          docker compose --env-file .env.production -f docker-compose.production.yml build migrate worker
+          docker run --rm metal-intelligence-ai:local --help
       - name: تأیید توقف ایمن AI در حالت mock
         run: |
           set +e
@@ -105,10 +109,6 @@ jobs:
             echo "AI analyzer must fail closed with exit 78 when the provider is mock; got $status"
             exit 1
           fi
-      - name: ساخت image و آزمون entrypoint نهایی
-        run: |
-          docker compose --env-file .env.production -f docker-compose.production.yml build migrate worker
-          docker run --rm metal-intelligence-ai:local --help
       - name: راه‌اندازی PostgreSQL تولیدی
         run: docker compose --env-file .env.production -f docker-compose.production.yml up -d db
       - name: اجرای Migration روی PostgreSQL کانتینری
