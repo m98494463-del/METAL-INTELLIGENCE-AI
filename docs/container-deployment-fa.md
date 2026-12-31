@@ -69,7 +69,33 @@ docker compose --env-file .env.production -f docker-compose.production.yml exec 
 
 خروجی mock ترجمه یا تحلیل واقعی نیست؛ فقط مسیر نرم‌افزار را آزمایش می‌کند. برای review یا excerpt approval، توکن ID کوتاه‌عمر را از IdP بگیرید و فقط به همان اجرای CLI تزریق کنید؛ از ثبت توکن در history یا آرگومان command خودداری کنید. WordPress فقط Draft می‌سازد و مسیر انتشار خودکار عمومی وجود ندارد.
 
-## ۴. پایش، backup و توقف
+## ۴. تحلیل زمان‌بندی‌شدهٔ AI (اختیاری)
+
+تحلیل خودکار از ingestion جداست تا هیچ مقاله‌ای پیش از بازبینی انسانی و کنترل حقوق محتوا به Provider خارجی فرستاده نشود. سرویس AI فقط با profile مستقل فعال می‌شود و در حالت پیش‌فرض Compose اجرا نمی‌شود.
+
+پیش از فعال‌سازی، `METAL_AI_AI_PROVIDER=openai-compatible`، نام مدل، API key، قیمت ورودی/خروجی و سقف هزینهٔ هر چرخه و rolling را در Secret Manager یا فایل `.env.application` تنظیم کنید. اگر Provider برابر `mock` باشد یا تنظیم مالی ناقص باشد، سرویس fail-closed می‌شود و اجرا را آغاز نمی‌کند.
+
+برای فعال‌کردن سرویس:
+
+```bash
+docker compose --profile ai --env-file .env.production -f docker-compose.production.yml up -d --build
+```
+
+سرویس هر بار حداکثر `METAL_AI_AI_MAX_ARTICLES_PER_CYCLE` مقالهٔ فاقد تحلیل معتبر یا دارای تحلیل stale را بررسی می‌کند. Provider خارجی در لایهٔ برنامه فقط مقاله‌های تأییدشده با مبنای حقوقی مجاز را می‌پذیرد؛ برای `excerpt_only` فقط گزیدهٔ دقیق تأییدشده ارسال می‌شود. هیچ وضعیت بازبینی یا WordPress را تغییر نمی‌دهد و هیچ انتشار عمومی ایجاد نمی‌کند.
+
+برای مشاهدهٔ log:
+
+```bash
+docker compose --profile ai --env-file .env.production -f docker-compose.production.yml logs -f ai-analyzer
+```
+
+سرویس AI را می‌توان مستقل متوقف کرد، بدون آنکه دریافت خبر متوقف شود:
+
+```bash
+docker compose --env-file .env.production -f docker-compose.production.yml stop ai-analyzer
+```
+
+## ۵. پایش، backup و توقف
 
 ```bash
 docker compose --env-file .env.production -f docker-compose.production.yml logs -f worker

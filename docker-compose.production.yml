@@ -69,6 +69,34 @@ services:
       driver: json-file
       options: {max-size: "10m", max-file: "5"}
 
+  ai-analyzer:
+    profiles: ["ai"]
+    image: ${METAL_AI_IMAGE:-metal-intelligence-ai:local}
+    build: {context: ., dockerfile: Dockerfile}
+    env_file: [.env.application]
+    environment:
+      METAL_AI_DATABASE_URL: ${METAL_AI_DATABASE_URL:?Set METAL_AI_DATABASE_URL in .env.production}
+    entrypoint: ["/app/scripts/run-ai-analysis-loop.sh"]
+    depends_on:
+      db: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    init: true
+    restart: "no"
+    stop_grace_period: 45s
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    cpus: 1.0
+    networks:
+      database: {}
+      egress:
+        gw_priority: 1
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+
 volumes:
   postgres_data:
 networks:

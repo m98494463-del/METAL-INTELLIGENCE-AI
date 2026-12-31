@@ -85,6 +85,7 @@ jobs:
           cp .env.application.example .env.application
           docker compose --env-file .env.production -f docker-compose.production.yml config --quiet
           sh -n scripts/run-worker-loop.sh
+          sh -n scripts/run-ai-analysis-loop.sh
       - name: ساخت image و آزمون entrypoint نهایی
         run: |
           docker compose --env-file .env.production -f docker-compose.production.yml build migrate worker

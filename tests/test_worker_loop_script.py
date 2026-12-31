@@ -1,17 +1,23 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "run-worker-loop.sh"
+SHELL = shutil.which("sh")
 
 
 def _run_with_invalid_setting(name: str, value: str) -> subprocess.CompletedProcess[str]:
+    if SHELL is None:
+        pytest.skip("POSIX shell is required for worker-loop script tests.")
     environment = os.environ.copy()
     environment[name] = value
     return subprocess.run(
-        ["sh", str(SCRIPT)],
+        [SHELL, str(SCRIPT)],
         env=environment,
         capture_output=True,
         text=True,
