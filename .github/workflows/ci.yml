@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   test:
-    needs: acceptance
+    needs: [acceptance, container]
     if: always()
     runs-on: ubuntu-latest
     services:
@@ -36,9 +36,14 @@ jobs:
       - name: الزام موفقیت آزمون پذیرش WordPress/MySQL
         env:
           ACCEPTANCE_RESULT: ${{ needs.acceptance.result }}
+          CONTAINER_RESULT: ${{ needs.container.result }}
         run: |
           if [ "$ACCEPTANCE_RESULT" != "success" ]; then
             echo "WordPress/MySQL acceptance job did not succeed: $ACCEPTANCE_RESULT"
+            exit 1
+          fi
+          if [ "$CONTAINER_RESULT" != "success" ]; then
+            echo "Production container validation did not succeed: $CONTAINER_RESULT"
             exit 1
           fi
       - name: دریافت کد
@@ -69,6 +74,21 @@ jobs:
         run: uv run --locked python -m metal_intelligence db-check
       - name: اجرای تست‌ها
         run: uv run --locked pytest -q
+  container:
+    runs-on: ubuntu-latest
+    steps:
+      - name: دریافت کد
+        uses: actions/checkout@v7
+      - name: اعتبارسنجی shell و Docker Compose
+        run: |
+          cp .env.production.example .env.production
+          cp .env.application.example .env.application
+          docker compose --env-file .env.production -f docker-compose.production.yml config --quiet
+          sh -n scripts/run-worker-loop.sh
+      - name: ساخت image تولید
+        run: docker build --tag metal-intelligence-ai:ci .
+      - name: آزمون entrypoint تصویر نهایی
+        run: docker run --rm metal-intelligence-ai:ci --help
   plugin-lint:
     runs-on: ubuntu-latest
     steps:

@@ -1,0 +1,74 @@
+name: metal-intelligence-ai
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-metal_intelligence}
+      POSTGRES_USER: ${POSTGRES_USER:-metal_ai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.production}
+      POSTGRES_INITDB_ARGS: --encoding=UTF8
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+    networks: [database]
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+
+  migrate:
+    image: ${METAL_AI_IMAGE:-metal-intelligence-ai:local}
+    build: {context: ., dockerfile: Dockerfile}
+    env_file: [.env.application]
+    environment:
+      METAL_AI_DATABASE_URL: ${METAL_AI_DATABASE_URL:?Set METAL_AI_DATABASE_URL in .env.production}
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ["python -m metal_intelligence db-check && alembic upgrade head && alembic check"]
+    depends_on:
+      db: {condition: service_healthy}
+    restart: "no"
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [database, egress]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+
+  worker:
+    image: ${METAL_AI_IMAGE:-metal-intelligence-ai:local}
+    build: {context: ., dockerfile: Dockerfile}
+    env_file: [.env.application]
+    environment:
+      METAL_AI_DATABASE_URL: ${METAL_AI_DATABASE_URL:?Set METAL_AI_DATABASE_URL in .env.production}
+    entrypoint: ["/app/scripts/run-worker-loop.sh"]
+    depends_on:
+      db: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 45s
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    cpus: 1.0
+    networks: [database, egress]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
+
+volumes:
+  postgres_data:
+networks:
+  database:
+    internal: true
+  egress:

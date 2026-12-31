@@ -4,6 +4,8 @@
 
 راهنمای استقرار عملیاتی و معیارهای Go/No-Go: [docs/production-runbook-fa.md](docs/production-runbook-fa.md).
 
+استقرار self-hosted با Docker Compose: [docs/container-deployment-fa.md](docs/container-deployment-fa.md).
+
 ## وضعیت فعلی
 
 - مرحلهٔ ۲: دریافت امن HTTP(S)، محدودسازی منابع و دفاع چندلایه در برابر SSRF.
