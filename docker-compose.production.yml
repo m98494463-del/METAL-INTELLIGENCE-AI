@@ -37,7 +37,7 @@ services:
     tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    networks: [database, egress]
+    networks: [database]
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "5"}
@@ -61,7 +61,10 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 1g
     cpus: 1.0
-    networks: [database, egress]
+    networks:
+      database: {}
+      egress:
+        gw_priority: 1
     logging:
       driver: json-file
       options: {max-size: "10m", max-file: "5"}
