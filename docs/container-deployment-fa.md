@@ -4,7 +4,7 @@
 
 ## پیش‌نیازها
 
-- Linux با Docker Engine و Docker Compose v2.
+- Linux با Docker Engine و Docker Compose v2.33.1 یا جدیدتر (برای انتخاب صریح gateway شبکهٔ egress).
 - ذخیره‌سازی پایدار برای PostgreSQL و backup خارج از میزبان.
 - دسترسی HTTPS خروجی به منابع خبری و در صورت پیکربندی، WordPress، IdP و AI provider.
 - سیاست firewall خروجی برای مسدودکردن شبکه‌های خصوصی، link-local و سرویس‌های metadata. فیلتر SSRF برنامه جایگزین firewall نیست.
